@@ -1,0 +1,457 @@
+{% extends "base.html" %}
+{% set active = 'cmdty' %}
+
+{% macro gr_tag(g) -%}
+  {%- if g == '紧缺' -%}<span class="tag tight">紧缺</span>
+  {%- elif g == '过剩' -%}<span class="tag loose">过剩</span>
+  {%- elif g == '平衡' -%}<span class="tag bal">平衡</span>
+  {%- else -%}<span class="tag na">未核验</span>{%- endif -%}
+{%- endmacro %}
+
+{# 品种行宏：cd 未落盘时用默认段里最近一次配置兜底 #}
+{% macro vrow(i, v) %}
+  {%- set dv = (cd.get('varieties') or [])[i] if i < (cd.get('varieties') or [])|length else {} -%}
+  {%- set cur = v if v is not none else dv -%}
+  {%- set pricew = (cur.get('own_dir') or 1) < 0 -%}
+  <tr class="vrow" data-i="{{ i }}">
+    <input type="hidden" name="v_present_{{ i }}" value="{{ '1' if v is not none else '0' }}">
+    <td><input name="v_code_{{ i }}" value="{{ v.code if v else '' }}" style="width:78px" placeholder="CU" list="vlist"></td>
+    <td><input name="v_name_{{ i }}" value="{{ v.name if v else '' }}" style="width:86px" placeholder="沪铜"></td>
+    <td><input name="v_unit_{{ i }}" value="{{ v.unit if v else '吨' }}" style="width:58px"></td>
+    <td><input name="v_index_{{ i }}" value="{{ v.index if v else '' }}" style="width:88px" placeholder="sh561560" title="{{ ph.get('cmdty_index') }}"></td>
+    <td class="ckc"><input type="checkbox" name="v_warrant_{{ i }}" value="on"
+      {{ 'checked' if (v is none and dv.get('warrant', True)) or (v and v.get('warrant', True)) }}></td>
+    <td><input name="v_spot_{{ i }}" value="{{ ('%g'|format(v.spot_price)) if (v and v.get('spot_price')) else '' }}" style="width:88px" placeholder="手填"></td>
+    <td><input name="v_spotdate_{{ i }}" value="{{ v.spot_date if v else '' }}" style="width:96px" placeholder="2026-10-24"></td>
+    <td><input name="v_ownkind_{{ i }}" value="{{ v.own_kind if v else '' }}" style="width:110px" placeholder="能繁母猪存栏"></td>
+    <td><input name="v_ownunit_{{ i }}" value="{{ v.own_unit if v else '' }}" style="width:58px" placeholder="万头"></td>
+    <td><input name="v_ownvalue_{{ i }}" value="{{ ('%g'|format(v.own_value)) if (v and v.get('own_value')) else '' }}" style="width:82px" placeholder="当前值"></td>
+    <td><input name="v_owntarget_{{ i }}" value="{{ ('%g'|format(v.own_target)) if (v and v.get('own_target')) else '' }}" style="width:82px" placeholder="正常值"></td>
+    <td><input name="v_owndate_{{ i }}" value="{{ v.own_date if v else '' }}" style="width:96px" placeholder="数据期"></td>
+    <td class="vauto">
+      <label title="{{ ph.get('cmdty_own_auto') }}"><input type="checkbox" name="v_ownauto_{{ i }}" value="on"
+        {{ 'checked' if cur.get('own_auto') }}> 自动</label>
+      <select name="v_owndir_{{ i }}" title="{{ ph.get('cmdty_own_dir') }}" style="width:52px">
+        <option value="qty" {{ 'selected' if not pricew }}>量↓紧</option>
+        <option value="price" {{ 'selected' if pricew }}>价↑紧</option>
+      </select>
+      <details class="vsrc"><summary>电价源</summary>
+        <textarea name="v_pricepages_{{ i }}" rows="2" title="{{ ph.get('cmdty_price_pages') }}"
+          placeholder="公告链接，一行一条">{{- (cur.get('price_pages') or []) | join('\n') -}}</textarea>
+        <textarea name="v_pricepoints_{{ i }}" rows="2" title="{{ ph.get('cmdty_price_points') }}"
+          placeholder="2026-09, 0.4012, 月度集中">{{- cur.get('price_points') or '' -}}</textarea>
+      </details>
+    </td>
+    <td class="nw"><button type="button" class="btn vdel" title="清空本行即删除">&#128465;</button></td>
+  </tr>
+{% endmacro %}
+
+{% block body %}
+<style>
+.shead{background:#1e293b;color:#fff;border-radius:12px;padding:18px 22px;margin-bottom:14px;
+  display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+.shead-t{font-size:20px;font-weight:700}
+.shead-s{font-size:12.5px;color:#9fb0c3;margin-top:4px}
+.shead-s a{color:#93c5fd;text-decoration:none}
+.shead-b{display:flex;gap:8px;align-items:center}
+.sbtn{background:#334155;color:#e2e8f0;border:1px solid #475569;border-radius:8px;padding:8px 14px;
+  font-size:13px;cursor:pointer;text-decoration:none;display:inline-block}
+.sbtn:hover{background:#475569}
+.sbtn.pri{background:#2563eb;border-color:#2563eb;color:#fff}
+.sbtn.pri:hover{background:#1d4ed8}
+.skpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
+.skpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+.skpi .k{font-size:12.5px;color:var(--sub);display:flex;align-items:center;gap:5px}
+.skpi .v{font-size:26px;font-weight:700;margin-top:2px}
+.v.red{color:var(--red)}.v.ok{color:var(--green)}.v.sub{color:var(--sub)}
+.scfg{background:#fff;border:1px solid var(--line);border-radius:10px;margin-bottom:14px}
+.scfg>summary{cursor:pointer;padding:13px 18px;font-size:14px;font-weight:600;list-style:none}
+.scfg>summary::-webkit-details-marker{display:none}
+.scfg>summary:before{content:'▸ ';color:var(--sub)}
+.scfg[open]>summary:before{content:'▾ '}
+.scfg-body{padding:0 18px 16px;border-top:1px solid var(--line)}
+.scfg-body .pgroup{margin-top:14px}
+.ccard{background:#fff;border:1px solid var(--line);border-left:4px solid var(--sub);border-radius:10px;
+  padding:14px 16px;margin-bottom:12px}
+.ccard.st-tight{border-left-color:var(--red)}
+.ccard.st-loose{border-left-color:#0284c7}
+.ccard.st-bal{border-left-color:var(--green)}
+.ccard.st-na{border-left-color:#94a3b8}
+.chead{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.chead .nm{font-size:16px;font-weight:700}
+.chead .meta{font-size:12.5px;color:var(--sub);margin-left:6px}
+.tag.tight{background:#fee2e2;color:#c62828;font-weight:700}
+.tag.loose{background:#e0f2fe;color:#0369a1;font-weight:700}
+.tag.bal{background:#dcfce7;color:#15803d}
+.tag.na{background:#f1f5f9;color:var(--sub)}
+.fctgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
+.fct{border:1px solid var(--line);border-radius:8px;padding:9px 12px;background:#fbfcfe}
+.fct-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.fct-h b{font-size:13px}
+.fb{font-size:11.5px;padding:1px 8px;border-radius:99px;white-space:nowrap}
+.fb-ok{background:#dcfce7;color:var(--green)}
+.fb-na{background:#f1f5f9;color:var(--sub)}
+.fct .d{font-size:12.5px;color:var(--sub);line-height:1.55;white-space:normal}
+.cchart{height:260px;width:100%;margin-top:10px;border-top:1px dashed var(--line);padding-top:6px}
+.vauto{font-size:11.5px;color:var(--sub);min-width:150px}
+.vauto label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.vauto select{font-size:11px;padding:1px 2px;margin-left:4px}
+.vsrc{margin-top:4px}
+.vsrc summary{cursor:pointer;color:#2563eb;font-size:11px;list-style:none;display:inline-block}
+.vsrc summary:before{content:'▸ '}
+.vsrc[open] summary:before{content:'▾ '}
+.vsrc textarea{display:block;width:230px;font-size:11px;margin-top:4px;
+  border:1px solid var(--line);border-radius:6px;padding:4px 6px;color:#334155}
+.cnone{color:var(--sub);font-size:12px;padding:20px 0;text-align:center}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.pv{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,Consolas,monospace;
+  font-size:12.5px;line-height:1.6;background:#fbfcfe;border:1px solid var(--line);border-radius:8px;
+  padding:10px 12px;max-height:320px;overflow:auto;margin:6px 0}
+table.vt{font-size:12.5px;table-layout:auto}
+table.vt th{padding:5px 6px}
+table.vt td{padding:4px 6px}
+table.vt input{width:100%;padding:3px 6px;font-size:12px}
+.wrapx{overflow-x:auto}
+</style>
+
+<div class="shead">
+  <div>
+    <div class="shead-t">商品监控工具</div>
+    <div class="shead-s">注册仓单 / 基差 / 期限结构 / 价格动量 / 产业指标 → 紧缺·平衡·过剩 标注 ·
+      数据日 {{ rep.get('date') or '—' }}{% if rep.get('generated') %} · 生成于 {{ rep.generated }}{% endif %} ·
+      只标注状态，不预测价格、不接管下单 ·
+      <a href="/cmdty?run=1&refresh=1">重跑并强制刷新</a></div>
+  </div>
+  <div class="shead-b">
+    <form method="post" action="/cmdty/run" style="display:inline">
+      <button class="sbtn pri" type="submit">手动运行一轮</button>
+    </form>
+    <form method="post" action="/cmdty/run" style="display:inline">
+      <input type="hidden" name="refresh" value="1">
+      <button class="sbtn" type="submit">强制刷新取数</button>
+    </form>
+    <a class="sbtn" href="/settings">通知设置</a>
+  </div>
+</div>
+
+{% if rep.get('disabled') %}
+<div class="ccard st-na"><b>商品监控当前处于关闭状态。</b>
+  <span class="muted">在下方「⚙ 因子与品种配置」里勾选“启用商品监控工具”并保存后即可恢复扫描与播报。</span></div>
+{% elif not rep.get('items') %}
+<div class="ccard st-na"><b>尚无监控结果。</b>
+  <span class="muted">首次进入不自动取数（逐品种拉日K/仓单/合约约需几十秒），点击右上方「手动运行一轮」生成报告；
+    或在配置里勾选“每日自动运行”，到点自动扫描并推送飞书。</span></div>
+{% endif %}
+
+{% if rep.get('items') %}
+<div class="skpis">
+  <div class="skpi"><div class="k">监控品种</div><div class="v">{{ rep.get('n_items', counts|length) }}</div></div>
+  <div class="skpi"><div class="k"><span class="dot" style="background:var(--red)"></span>紧缺</div><div class="v red">{{ counts.get('紧缺', 0) }}</div></div>
+  <div class="skpi"><div class="k"><span class="dot" style="background:var(--green)"></span>平衡</div><div class="v ok">{{ counts.get('平衡', 0) }}</div></div>
+  <div class="skpi"><div class="k"><span class="dot" style="background:#0284c7"></span>过剩</div><div class="v">{{ counts.get('过剩', 0) }}</div></div>
+  <div class="skpi"><div class="k">⭕ 未核验</div><div class="v sub">{{ counts.get('未核验', 0) }}</div></div>
+</div>
+{% endif %}
+
+{% if autorun_st.get('cmdty_auto') %}
+<div class="ccard" style="border-left-color:var(--blue)">
+  <span class="muted">自动运行已开启：交易日 {{ autorun_st.get('cmdty_time') }} 到点扫描并推送{% if autorun_st.get('cmdty_only_changed') %}（品种状态与上次一致时不重复推送）{% endif %}；
+    上次运行 {{ autorun_st.get('last_cmdty_at') }}（{{ autorun_st.get('last_cmdty_result') }}{{ '，已推送' if autorun_st.get('last_cmdty_pushed') else '' }}）
+    {% if autorun_st.get('last_cmdty_note') %} · {{ autorun_st.last_cmdty_note }}{% endif %}
+    {% if autorun_st.get('cmdty_why') and not autorun_st.get('cmdty_due') %} · 当前：{{ autorun_st.cmdty_why }}{% endif %}</span>
+</div>
+{% endif %}
+
+<details class="scfg" id="config">
+  <summary>⚙ 因子与品种配置（权重 / 阈值 / 周期 / 监控清单）</summary>
+  <div class="scfg-body">
+    <form method="post" action="/cmdty/config">
+      <input type="hidden" name="cmdty_present" value="1">
+      <input type="hidden" name="varieties_present" value="1">
+      <input type="hidden" name="enabled_present" value="1">
+      <input type="hidden" name="auto_enabled_present" value="1">
+      <input type="hidden" name="auto_skip_weekend_present" value="1">
+      <input type="hidden" name="only_changed_present" value="1">
+      <input type="hidden" name="auto_time_present" value="1">
+
+      <div class="pgroup">
+        <h3>总开关与定时</h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('cmdty_enabled') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="enabled" value="on" {{ 'checked' if cd.get('enabled', True) }}> 启用商品监控工具</label>
+            <span class="muted">关闭后不再扫描与播报，其它功能不受影响</span></div>
+          <div class="prow"><label title="{{ ph.get('cmdty_auto_enabled') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="auto_enabled" value="on" {{ 'checked' if cd.get('auto_enabled') }}> 每日自动运行</label>
+            <span class="muted">需保持本网页服务在跑</span></div>
+          <div class="prow"><label title="{{ ph.get('cmdty_auto_time') }}">触发时刻 HH:MM</label>
+            <input name="cmdty_auto_time" value="{{ cd.get('auto_time') or '17:30' }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('cmdty_auto_skip_weekend') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="auto_skip_weekend" value="on" {{ 'checked' if cd.get('auto_skip_weekend', True) }}> 周末跳过</label>
+            <span class="muted">仓单与行情都是日更，默认只在交易日跑</span></div>
+          <div class="prow"><label title="{{ ph.get('cmdty_only_changed') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="only_changed" value="on" {{ 'checked' if cd.get('only_changed', True) }}> 状态无变化不推送</label>
+            <span class="muted">避免每天同话术打扰（手动发送不受限）</span></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>因子权重 <span class="ptag">未核验因子的权重自动归一化摊给其余因子</span></h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('w_warrant') }}">仓单趋势（%）</label><input name="w_warrant" value="{{ cd.get('w_warrant') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('w_basis') }}">基差（%）</label><input name="w_basis" value="{{ cd.get('w_basis') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('w_term') }}">期限结构（%）</label><input name="w_term" value="{{ cd.get('w_term') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('w_mom') }}">价格动量（%）</label><input name="w_mom" value="{{ cd.get('w_mom') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('w_own') }}">特有属性（%）</label><input name="w_own" value="{{ cd.get('w_own') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>分级阈值与各因子“打满”幅度</h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('tight_min') }}">紧缺：总分 ≥</label><input name="tight_min" value="{{ cd.get('tight_min') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('loose_max') }}">过剩：总分 ≤</label><input name="loose_max" value="{{ cd.get('loose_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('warrant_days') }}">仓单趋势回看天数</label><input name="warrant_days" value="{{ cd.get('warrant_days') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('warrant_full_pct') }}">仓单打满幅度（%）</label><input name="warrant_full_pct" value="{{ cd.get('warrant_full_pct') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('basis_full_pct') }}">基差打满（%）</label><input name="basis_full_pct" value="{{ cd.get('basis_full_pct') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('term_full_pct') }}">期限打满（%）</label><input name="term_full_pct" value="{{ cd.get('term_full_pct') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('mom_days') }}">动量回看天数</label><input name="mom_days" value="{{ cd.get('mom_days') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('mom_full_pct') }}">动量打满（%）</label><input name="mom_full_pct" value="{{ cd.get('mom_full_pct') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('own_full_pct') }}">特有属性打满（%）</label><input name="own_full_pct" value="{{ cd.get('own_full_pct') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>监控品种清单 <span class="ptag">代码=东财期货品种码（大小写按交易所原生，如 CU / lc）；清空代码即删除该行</span></h3>
+        <datalist id="vlist">
+          {% for x in varlist or [] %}<option value="{{ x.symbol }}">{{ x.name }}</option>{% endfor %}
+        </datalist>
+        <div class="wrapx">
+        <table class="vt">
+          <tr><th>代码</th><th>名称</th><th>单位</th><th>指数/ETF<br><span class="ptag">非期货品种</span></th><th>仓单</th><th>现货价(手填)</th><th>现货日期</th>
+              <th>产业指标名</th><th>单位</th><th>当前值</th><th>正常值</th><th>数据期</th>
+              <th>自动取数<br><span class="ptag">量/价 · 电价源</span></th><th></th></tr>
+          {% for v in cd.get('varieties') or [] %}{{ vrow(loop.index0, v) }}{% endfor %}
+          {% for i in range((cd.get('varieties') or [])|length, 24) %}{{ vrow(i, none) }}{% endfor %}
+        </table>
+        </div>
+        <div style="margin-top:8px">
+          <button type="button" class="btn" id="vadd">＋ 增加一行</button>
+          <span style="margin-top:6px" class="muted">现货价无免费接口（生意社反爬），手填后基差因子才计入；生猪勾上「自动」就会自动取农业农村部的季度末能繁母猪存栏（连正常保有量 3750 万头一起），拉不到才用手填值；电力等没有场内期货的品种填「指数/ETF代码」（如 sh561560）判价格走势，再在「电价源」里粘公告链接或手填月度点，把特有属性换成安徽电价（价↑紧）。</span>
+        </div>
+      </div>
+
+      <button class="btn pri" type="submit">保存配置</button>
+      <span class="muted">保存后下次运行生效；缺数据的因子不猜、不补 0，记“未核验”并把权重归一化摊给其余因子。</span>
+    </form>
+
+    <div class="pgroup">
+      <h3>通知</h3>
+      <p class="muted" style="margin:0 0 6px">通知通道：{{ notifier_desc }}
+        {% if autorun_st.get('cmdty_auto') %} · 交易日 {{ autorun_st.get('cmdty_time') }} 自动推送{% else %} · 自动推送未开启{% endif %}</p>
+      <form method="post" action="/cmdty/send" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <input type="hidden" name="dry" value="1">
+        <button class="btn" type="submit">dry-run 预览（不真实推送）</button>
+        <span class="muted">只记入发送历史</span>
+      </form>
+      <form method="post" action="/cmdty/send" style="display:flex;gap:8px;align-items:center;margin-bottom:8px"
+            onsubmit="return confirm('把当前商品监控结果真实推送到飞书？')">
+        <input type="hidden" name="dry" value="0">
+        <button class="btn pri" type="submit">推送本轮结果到飞书</button>
+        <span class="muted">走与自动运行同一套文本与历史（真实推送会强拉最新数据重扫一轮）</span>
+      </form>
+      <div class="muted">发送前预览：</div>
+      <pre class="pv">{{ preview|join('\n') if preview else '（尚无结果，先手动运行一轮）' }}</pre>
+      {% if logs %}
+      <div class="muted" style="margin-top:8px">最近发送记录：</div>
+      <table class="fit">
+        <tr><th>时间</th><th>方式</th><th>结果</th><th>通道</th><th>说明</th></tr>
+        {% for l in logs %}
+        <tr>
+          <td class="nw">{{ l.ts }}</td>
+          <td>{% if l.dry %}dry-run{% else %}真实推送{% endif %}</td>
+          <td>{% if l.ok %}<span class="tag ok">成功</span>{% else %}<span class="tag bad">失败 code={{ l.code }}</span>{% endif %}</td>
+          <td class="nw">{{ l.channel }}</td>
+          <td>{{ l.msg }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+    </div>
+  </div>
+</details>
+
+<details class="scfg" id="rules">
+  <summary>📖 判定规则与运行机制
+    <span class="ptag">当前口径：权重 仓单{{ cd.get('w_warrant')|num('%g') }} · 基差{{ cd.get('w_basis')|num('%g') }} · 期限{{ cd.get('w_term')|num('%g') }} · 动量{{ cd.get('w_mom')|num('%g') }} · 特有{{ cd.get('w_own')|num('%g') }} ｜ 总分≥{{ cd.get('tight_min')|num('%+.0f') }} 紧缺 · ≤{{ cd.get('loose_max')|num('%+.0f') }} 过剩 · 缺数据记未核验不补 0</span></summary>
+  <div class="scfg-body">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:0 22px;align-items:start">
+      <div>
+        <h3 style="font-size:14px;margin:10px 0 8px">一、五个因子与打分（各自 −100~+100，正分指向紧缺）</h3>
+        <div class="pgrid" style="grid-template-columns:1fr">
+          <div class="prow"><span><b>① 仓单趋势</b>（{{ cd.get('w_warrant')|num('%g') }}%）　{{ cd.get('warrant_days') }}日变化率(70%) + 当前值在已加载历史的分位(30%，样本≥20天才判)</span>
+            <span class="ptag">去库→正分；变化 ±{{ cd.get('warrant_full_pct')|num('%g') }}% 打满</span></div>
+          <div class="prow"><span><b>② 基差</b>（{{ cd.get('w_basis')|num('%g') }}%）　现货价 − 期货价，现货升水→正分</span>
+            <span class="ptag">基差率 ±{{ cd.get('basis_full_pct')|num('%g') }}% 打满；现货价无免费接口，需手填才计入</span></div>
+          <div class="prow"><span><b>③ 期限结构</b>（{{ cd.get('w_term')|num('%g') }}%）　主力合约 vs 最远月合约价差，backwardation(近月升水)→正分</span>
+            <span class="ptag">价差 ±{{ cd.get('term_full_pct')|num('%g') }}% 打满</span></div>
+          <div class="prow"><span><b>④ 价格动量</b>（{{ cd.get('w_mom')|num('%g') }}%）　{{ cd.get('mom_days') }}日涨跌(80%) + 收盘在 MA{{ cd.get('mom_days') }} 上/下方(20%)，上涨→正分</span>
+            <span class="ptag">涨跌 ±{{ cd.get('mom_full_pct')|num('%g') }}% 打满</span></div>
+          <div class="prow"><span><b>⑤ 特有属性</b>（{{ cd.get('w_own')|num('%g') }}%）　产业指标当前值/正常值：量类指标（存栏）低于目标→正分，价类指标（电价）高于基准→正分</span>
+            <span class="ptag">偏离 ±{{ cd.get('own_full_pct')|num('%g') }}% 打满；能繁母猪存栏自动取数（季度末），分带按脚注调控区间（现行 92%~103% 为绿色），拿不到则用 &lt;90%红 / 90~95%黄 / 95~105%绿 / 105~110%黄 / &gt;110%红</span></div>
+        </div>
+        <ul class="muted" style="margin:10px 0 0;padding-left:20px;line-height:1.8">
+          <li><b>分级</b>：各因子按“打满幅度”线性映射到 −100~+100，按生效权重加权得总分；
+            总分 ≥ <b>{{ cd.get('tight_min')|num('%+.0f') }}</b> → <span class="tag tight">紧缺</span>，
+            ≤ <b>{{ cd.get('loose_max')|num('%+.0f') }}</b> → <span class="tag loose">过剩</span>，之间 → <span class="tag bal">平衡</span>。</li>
+          <li><b>未核验不补 0</b>：缺数据的因子不猜、不参与加权，其权重在可核验因子间<b>归一化摊派</b>（卡片里标“实权”）；全部未核验则整体标“未核验”。</li>
+          <li><b>趋势词</b>：仓单 {{ cd.get('warrant_days') }} 日变化 ≤−15% 大幅去库 / −15~−5% 去库 / −5~0% 小幅去库；累库对称。</li>
+        </ul>
+      </div>
+
+      <div>
+        <h3 style="font-size:14px;margin:10px 0 8px">二、缺数据口径与品种说明</h3>
+        <div class="pgrid" style="grid-template-columns:1fr">
+          <div class="prow"><span><b>原油 SC</b>　不在东财仓单表与合约表内</span><span class="ptag">只有动量可核验，结论天然偏“平衡”</span></div>
+          <div class="prow"><span><b>生猪 LH</b>　仓单常年不变、无产业意义</span><span class="ptag">已关仓单；能繁母猪存栏<b>默认自动取数</b>（农业农村部生猪专题季度末表，连正常保有量 3750 万头与调控区间一起拿），季度发布滞后约 1 个月，拉不到才回退手填</span></div>
+          <div class="prow"><span><b>电力 DL</b>　没有场内期货合约</span><span class="ptag">用电力ETF（sh561560）跟踪板块价格走势（仓单/期限记未核验，只剩动量一个因子生效，卡片标“单因子生效”）；特有属性用<b>安徽电价</b>（长协/市场化交易均价，公告解析 + 月度手填，价↑=紧），有 2 个点以上就在图上叠紫线</span></div>
+          <div class="prow"><span><b>基差</b>　现货价接口被反爬</span><span class="ptag">品种行手填现货价+日期即计入</span></div>
+          <div class="prow"><span><b>仓单史不足 {{ cd.get('warrant_days') }}+1 日</b></span><span class="ptag">不拿可用长度凑，记“不足不判趋势”</span></div>
+        </div>
+        <ul class="muted" style="margin:10px 0 0;padding-left:20px;line-height:1.8">
+          <li><b>仓单≠全社会库存</b>：它是交易所注册仓单（可交割的显性库存），只能反映“能不能很快砸到盘面”。</li>
+          <li><b>数据源</b>：仓单/合约清单 = 东财数据中心（日更）；连续合约日K与逐合约实时价 = 新浪；指数/ETF 日K（电力）= 腾讯；能繁母猪存栏 = 农业农村部生猪专题（季度末）；安徽电价 = 行业网转载公告正文解析（安徽电力交易中心官网本机不可达，所以只拿到公告里的均价、需搭手填补月度点）。</li>
+          <li><b>本地缓存</b>：每品种当日命中就不再请求（<code>data/cmdty/</code>）；“强制刷新取数”重拉并覆盖当日缓存。</li>
+          <li><b>取数失败不整体崩</b>：单项失败只记提示，对应因子按未核验处理。</li>
+        </ul>
+      </div>
+
+      <div>
+        <h3 style="font-size:14px;margin:10px 0 8px">三、运行机制</h3>
+        <div class="pgrid" style="grid-template-columns:1fr">
+          <div class="prow"><span>自动运行</span><span class="pv">{{ '已开启' if cd.get('auto_enabled') else '已关闭' }} · 交易日 {{ cd.get('auto_time') }}{% if cd.get('auto_skip_weekend', True) %} · 周末跳过{% endif %}</span></div>
+          <div class="prow"><span>状态无变化不推送</span><span class="pv">{{ '开' if cd.get('only_changed', True) else '关' }}</span></div>
+          <div class="prow"><span>定时线程</span><span class="pv">{{ '运行中' if autorun_st.get('alive') else '未启动' }}</span></div>
+          <div class="prow"><span>上次运行</span><span class="pv">{{ autorun_st.get('last_cmdty_at') }} / {{ autorun_st.get('last_cmdty_result') }}</span></div>
+          <div class="prow"><span>推送通道</span><span class="pv">{{ notifier_desc }}</span></div>
+        </div>
+        <ul class="muted" style="margin:10px 0 0;padding-left:20px;line-height:1.8">
+          <li><b>交易日到点自动跑一轮</b>：逐品种取数→打分→分级→落盘 <code>data/cmdty_last.json</code>；与上一轮报告对比等级切换，开启“状态无变化不推送”时没变化不打扰。</li>
+          <li><b>手动运行只落盘不推送</b>；“推送本轮结果到飞书”走与自动运行同一套文本，发送历史记 <code>data/cmdty_log.jsonl</code>；dry-run 只预览不真发。</li>
+          <li><b>价格与仓单双轴图</b>：红线为连续合约收盘（电力为 ETF 收盘），绿阶梯线为注册仓单（各自按自己的日期取值，公告日缺休市日不补 0）；非期货品种的右轴让给<b>紫阶梯线：安徽电价</b>（月频，元/千瓦时）。</li>
+        </ul>
+      </div>
+    </div>
+    <p class="muted" style="margin:12px 0 4px;border-top:1px dashed var(--line);padding-top:8px">
+      <b>边界</b>：本工具只回答“现在这个品种偏紧缺 / 平衡 / 过剩”，<b>不预测价格、不给目标位、不算收益与仓位、不对接任何下单接口</b>；
+      电力条目是板块价格走势代理，不是电力市场化交易电价；所有标注不构成投资建议。参数与清单见上方「⚙ 因子与品种配置」。
+    </p>
+  </div>
+</details>
+
+{% if rep.get('errors') %}
+<div class="ccard st-na" style="border-left-color:#eab308">
+  <b style="font-size:13.5px">取数异常提示</b>
+  {% for e in rep.errors %}
+  <div class="muted" style="margin-top:4px">{{ e.name or e.symbol }}：{{ e.error }}</div>
+  {% endfor %}
+  <div class="muted" style="margin-top:4px">对应因子按“未核验”处理，权重已自动摊给其余因子；不静默剔除、不补 0。</div>
+</div>
+{% endif %}
+
+{# ---------------- 逐品种明细：紧缺 → 过剩 → 平衡 → 未核验 ---------------- #}
+{% set items = rep.get('items') or [] %}
+{% macro item_card(r) %}
+{% set chg = r.get('day_chg_pct') %}
+{% set fak = (r.get('factors') or []) | selectattr('status', 'equalto', 'ok') | list | length %}
+<div class="ccard st-{{ (r.get('grade') or '未核验') | replace('紧缺','tight') | replace('过剩','loose') | replace('平衡','bal') | replace('未核验','na') }}">
+  <div class="chead">
+    <div>
+      <span class="nm">{{ r.get('name') or r.get('symbol') }}</span>
+      <span class="meta">{{ r.get('code') or r.get('symbol') }} · {{ r.get('unit') or '吨' }}
+        · 行情日 {{ r.get('price_date') or r.get('kline_date') or '—' }}
+        {% if r.get('warrant_date') %} · 仓单日 {{ r.warrant_date }}{% endif %}
+        {% if r.get('index') %} · <b title="非期货品种：价格取自指数/ETF日K，仓单与期限结构记未核验">非期货（{{ r.index }}）</b>{% endif %}</span>
+      &nbsp;{{ gr_tag(r.get('grade')) }}
+      <span class="tag {{ 'up' if (r.get('score') or 0) > 0 else 'bad' }}" title="加权总分（正=紧缺方向）">评分 {{ r.get('score')|num('%+.1f') }}</span>
+      {% if r.get('n_na') %}<span class="tag na" title="缺数据因子不补 0，权重已在其余因子上归一化">{{ r.n_na }} 项未核验</span>{% endif %}
+      {% if fak == 1 and r.get('grade') != '未核验' %}<span class="tag na" title="只剩一个因子生效（如原油只有价格动量），标注即该因子的方向，不等于库存面结论">单因子生效</span>{% endif %}
+      {% if r.get('own_auto_ok') %}<span class="tag na" title="特有属性用了自动取数：能繁母猪存栏（农业农村部季度末）或安徽电价（公告解析/月度手填），拉不到才回退手填">{{ '自动取数' if not r.get('price_points') else '电价自动' }}</span>{% endif %}
+      {% if r.get('price_points') %}{% set pser = r.get('price_series') or {} %}{% set pn = (pser.get('dates') or []) | length %}<span class="tag na" title="安徽电价点（公告解析 + 月度手填，元/千瓦时）：长协口径优先成线，图上紫阶梯线；采集到的其他口径点等补了同口径公告就连上线">电价 {{ pn }} 点{% if pser.get('kind') %} · {{ pser.kind }}{% endif %}{% if (r.price_points | length) > pn %}（共采集 {{ r.price_points | length }} 项）{% endif %}</span>{% endif %}
+    </div>
+    <div class="muted">
+      现价 {{ r.get('price')|num }} 元/{{ r.get('unit') or '吨' }}
+      <span class="{{ 'pos' if (chg or 0) > 0 else ('neg' if (chg or 0) < 0 else '') }}">{{ chg|chg }}</span>
+      · 仓单 {{ r.get('warrant')|num('%.0f') }}
+      · 期限 {{ r.get('near_code') or '—' }}/{{ r.get('far_code') or '—' }} {{ r.get('spread_pct')|num('%+.2f') }}%
+    </div>
+  </div>
+  <div class="fctgrid">
+    {% for f in r.get('factors') or [] %}
+    <div class="fct">
+      <div class="fct-h"><b>{{ f.name }}</b>
+        {% if f.status == 'ok' %}
+        <span class="fb fb-ok">{{ f.score|num('%+.0f') }} 分 · 实权 {{ f.get('weight_eff')|num('%g') }}%</span>
+        {% else %}
+        <span class="fb fb-na">未核验</span>
+        {% endif %}
+      </div>
+      <div class="d">{{ f.detail }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% if r.get('notes') %}
+  <div class="d" style="margin-top:6px;color:#b45309">取数提示：{{ r.notes|join('；') }}</div>
+  {% endif %}
+  <div class="cchart" data-sym="{{ r.get('symbol') }}"></div>
+</div>
+{% endmacro %}
+{% for g in ['紧缺', '过剩', '平衡', '未核验'] %}
+  {% for r in items if r.get('grade') == g %}{{ item_card(r) }}{% endfor %}
+{% endfor %}
+
+{% if rep.get('items') %}
+<script id="cmdty-chart" type="application/json">{{ chart|tojson }}</script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<script src="{{ url_for('static', filename='cmdty.js') }}"></script>
+<script>
+// 只注入数据：cmdty.js 自己在 DOMContentLoaded 里 renderCmdtyCharts，避免重复 init
+if (window.echarts) {
+  window.CMDTY_CHART = JSON.parse(document.getElementById('cmdty-chart').textContent || '{}');
+}
+var vtable = document.querySelector('table.vt');
+var vadd = document.getElementById('vadd');
+if (vtable && vadd) {
+  vadd.addEventListener('click', function () {
+    var rows = vtable.querySelectorAll('tr.vrow');
+    if (rows.length >= 24) { alert('表单最多 24 行，先删除空行'); return; }
+    var t = rows[rows.length - 1];
+    var n = t.cloneNode(true);
+    var idx = rows.length;
+    n.innerHTML = n.innerHTML.replace(/_\d+/g, '_' + idx);
+    n.setAttribute('data-i', idx);
+    n.querySelectorAll('input[type=text],input:not([type=checkbox]):not([type=hidden])').forEach(function (el) {
+      if (el.type !== 'checkbox' && el.type !== 'hidden') el.value = '';
+    });
+    n.querySelectorAll('textarea').forEach(function (el) { el.value = ''; });
+    n.querySelectorAll('select').forEach(function (el) { el.selectedIndex = 0; });
+    var hid = n.querySelector('input[type=hidden]'); if (hid) hid.value = '1';
+    // 第一只勾选是“仓单”（默认开），后面的（自动取数）跟随新行清空
+    n.querySelectorAll('input[type=checkbox]').forEach(function (el, k) { el.checked = (k === 0); });
+    vtable.appendChild(n);
+  });
+  vtable.addEventListener('click', function (ev) {
+    var b = ev.target.closest && ev.target.closest('.vdel');
+    if (!b) return;
+    var tr = b.closest('tr.vrow');
+    tr.querySelectorAll('input,textarea,select').forEach(function (el) {
+      if (el.type === 'checkbox') el.checked = false;
+      else if (el.type === 'hidden' && el.name.indexOf('v_present') === 0) el.value = '0';
+      else if (el.tagName === 'SELECT') el.selectedIndex = 0;
+      else if (el.type !== 'hidden') el.value = '';
+    });
+    tr.style.opacity = .45;
+  });
+}
+</script>
+{% endif %}
+{% endblock %}

@@ -16,6 +16,97 @@ STOCKLIST_PATH = os.path.join(BASE_DIR, 'stocklist.yaml')
 # 卖出通知工具：标的类型 → 估值口径说明（判定在 core/sellscan.py，PEV 数据源缺失，保险暂用 PB 代理）
 SELL_TYPES = ('value', 'bank', 'insurance', 'cycle')
 
+# 选股工具：标的类型（与卖出通知共用口径，另加 financial 归入证券/信托等专项负债率）
+PICK_TYPES = ('value', 'bank', 'insurance', 'cycle', 'financial')
+
+# 选股因子（可配阈值）默认段：全 A 股两阶段筛选 + 每周六定时推送 + 社保保险手动扫描
+PICK_DEFAULT = {
+    'enabled': True,                 # 功能总开关（页面/推送）
+    # 1 基础筛选
+    'mcap_min': 100.0,               # 总市值(亿) > ，可配
+    'require_non_st': True,          # 非ST，强制（界面只读）
+    'soe_on': False,                 # 国央企背景，可选，默认关
+    'roe_min': 10.0,                 # ROE(TTM) > ，可配
+    'debt_max': 60.0,                # 资产负债率 < ，通用可配
+    'debt_max_bank': 93.0,           # 银行单独，可配
+    'debt_max_ins': 90.0,            # 保险单独，可配
+    'pe_max': 20.0,                  # PE(TTM) < ，可配
+    'bank_npl_max': 1.5,             # 银行不良率 ≤ ，强制项
+    'bank_prov_min': 200.0,          # 银行拨备覆盖率 > ，强制项
+    # 2 估值分位
+    'pe_pct_max': 30.0, 'pe_pct_years': 5,              # 非金融 PE-TTM 5年分位 <30%
+    'pb_pct_max_bank': 30.0, 'pb_pct_years_bank': 10,   # 银行 PB 10年分位 <30%
+    'pev_pct_max_ins': 30.0, 'pev_pct_years_ins': 5,    # 保险 PEV(PB代理) 5年分位 <30%
+    'pb_pct_max_cycle': 30.0, 'pb_pct_years_cycle': 10,  # 周期 PB 10年分位 <30%
+    'cycle_gap_min': -10.0,          # 周期附加 (PE分位-PB分位) > -10
+    # 3 股息
+    'div_years': 3,                  # 连续 N 年分红，可配
+    'dy_min': 3.5,                   # 股息率 > ，可配
+    # 4 现金流
+    'ocf_years': 3, 'ocf_ratio_min': 0.8,  # OCF/净利润 连续 N 年 >0.8，年数可配
+    'fcf_years': 3,                  # FCF 连续 N 年为正，年数可配
+    # 精筛规模：初筛存活只按快照顺序精筛前 enrich_max 只（每只约 4 个请求，当日有缓存后不重拉）
+    'enrich_max': 500,
+    # 触发/推送
+    'auto_enabled': False, 'auto_time': '10:00', 'auto_weekday': 5,  # 周六=5
+}
+
+# 商品监控：默认盯的 9 个品种（code=东财期货品种码，大小写按交易所原生写法）
+#   warrant=False 表示该品种不看注册仓单（生猪仓单常年不变、原油不在东财仓单表内）
+#   spot_price 为现货价（手填，填了基差因子才计入）
+#   own_* 为品种特有产业指标（生猪＝能繁母猪存栏，正常保有量 3750 万头）
+#   index 为非期货品种的指数/ETF 代码（电力没有场内期货，用电力ETF 跟踪板块价格走势，
+#         只有价格动量可核验，仓单/期限结构记未核验）
+CMDTY_VARIETIES = [
+    {'code': 'CU', 'name': '沪铜', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'AL', 'name': '沪铝', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'lc', 'name': '碳酸锂', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'RB', 'name': '螺纹钢', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'LH', 'name': '生猪', 'unit': '吨', 'warrant': False,
+     'spot_price': None, 'spot_date': '',
+     # 能繁母猪存栏自动取数（农业农村部季度末监测表，连正常保有量一起拿）；
+     # 拉不到时回退下面手填的 own_value（own_target 只作为兜底基准）
+     'own_auto': True, 'own_kind': '能繁母猪存栏', 'own_unit': '万头',
+     'own_value': None, 'own_target': 3750.0, 'own_date': ''},
+    {'code': 'JM', 'name': '焦煤', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'SC', 'name': '原油', 'unit': '桶', 'warrant': False,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'FG', 'name': '玻璃', 'unit': '吨', 'warrant': True,
+     'spot_price': None, 'spot_date': ''},
+    {'code': 'DL', 'name': '电力', 'unit': '份', 'warrant': False,
+     'index': 'sh561560', 'spot_price': None, 'spot_date': '',
+     # 特有属性用安徽电价（元/千瓦时）：price_pages 是公告链接（自动解析各口径
+     # 成交/出清均价），price_points 是月度手填行；own_dir=-1 表示电价高于基准=偏紧
+     'own_kind': '安徽电价', 'own_unit': '元/千瓦时', 'own_value': None,
+     'own_target': 0.41, 'own_date': '', 'own_dir': -1,
+     'price_pages': ['https://shupeidian.bjx.com.cn/news/20260910/1512236.shtml'],
+     'price_points': ''},
+]
+
+# 商品监控默认段：五因子权重 + 分段阈值 + 周期执行
+CMDTY_DEFAULT = {
+    'enabled': True,
+    # 因子权重（页面显示为百分比，未核验因子的权重会自动归一化摊给其余因子）
+    'w_warrant': 35.0, 'w_basis': 25.0, 'w_term': 25.0, 'w_mom': 15.0, 'w_own': 10.0,
+    # 分级阈值：总分 ≥ tight_min → 紧缺；≤ loose_max → 过剩；之间 → 平衡
+    'tight_min': 20.0, 'loose_max': -20.0,
+    # 各因子的“打满”幅度（超过即按 ±100 计）
+    'warrant_days': 20, 'warrant_full_pct': 15.0,
+    'basis_full_pct': 3.0,
+    'term_full_pct': 3.0,
+    'mom_days': 20, 'mom_full_pct': 10.0,
+    'own_full_pct': 12.0,
+    'varieties': [dict(v) for v in CMDTY_VARIETIES],
+    # 周期执行：交易日到点跑一轮（当日只跑一次）
+    'auto_enabled': False, 'auto_time': '17:30', 'auto_skip_weekend': True,
+    'only_changed': True,      # 状态与上次一致时自动运行不重复推送
+}
+
 DEFAULT_CONFIG = {
     # 三态行情识别（唯一判定层，只用均线）：MA20 与慢线的高低定结构，MA20 五日斜率定方向
     'regime': {
@@ -61,6 +152,10 @@ DEFAULT_CONFIG = {
         # 历史回测
         'bt_years': 3,          # 默认回测年数
     },
+    # 选股工具（因子选股 + 社保保险新进扫描）：阈值可配，只给清单与依据，不给仓位金额、不接管下单
+    'pick': dict(PICK_DEFAULT),
+    # 商品监控工具（注册仓单/基差/期限结构/价格动量/产业指标 → 紧缺·平衡·过剩 标注）
+    'cmdty': dict(CMDTY_DEFAULT),
     # 盘后自动运行：工作日到点自动「更新数据→扫描→飞书播报」一次，当日只跑一次
     'auto_run_enabled': False,
     'auto_run_time': '15:35',

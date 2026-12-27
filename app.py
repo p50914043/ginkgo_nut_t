@@ -25,9 +25,14 @@ from flask import Flask, render_template, request, redirect, url_for, jsonify, f
 from core import data, config, regime, scan as scan_mod, tips
 from core import autorun
 from core import sellscan, selldata
+from core import stockpick
+from core import cmdty, cmdtydata
 from core.indicators import compute_factors, snapshot as ind_snapshot
 from core.notifier import (push as notify_push, format_trend_message, describe_channel,
-                           format_sell_message, SELL_TITLE)
+                           format_sell_message, SELL_TITLE,
+                           format_pick_message, PICK_TITLE,
+                           format_inst_message, PICK_INST_TITLE,
+                           format_cmdty_message, CMDTY_TITLE)
 from core import notifier
 
 app = Flask(__name__)
@@ -49,6 +54,24 @@ SELL_NUM_KEYS = ('a_yellow', 'a_red', 'b_ocf_ratio', 'b_debt_up', 'b_growth_gap'
                  'b_div_drop', 'c_dd_pct')
 SELL_INT_KEYS = ('a_years_pe', 'a_years_pb', 'b_roe_years', 'b_red_groups',
                  'c_dd_days', 'c_warn_days', 'c_warn_peers', 'bt_years')
+
+# 选股工具（/pick 因子配置）：分位/金额/比例阀值为浮点，年数/星期取整，-on 为勾选
+PICK_NUM_KEYS = ('mcap_min', 'roe_min', 'debt_max', 'debt_max_bank', 'debt_max_ins',
+                 'pe_max', 'bank_npl_max', 'bank_prov_min', 'pe_pct_max',
+                 'pb_pct_max_bank', 'pev_pct_max_ins', 'pb_pct_max_cycle', 'cycle_gap_min',
+                 'dy_min', 'ocf_ratio_min')
+PICK_INT_KEYS = ('pe_pct_years', 'pb_pct_years_bank', 'pev_pct_years_ins',
+                 'pb_pct_years_cycle', 'div_years', 'ocf_years', 'fcf_years', 'auto_weekday',
+                 'enrich_max')
+PICK_BOOL_KEYS = ('enabled', 'require_non_st', 'soe_on', 'auto_enabled')
+
+# 商品监控：因子权重/分级阈值/各因子“打满”幅度（浮点）与回看天数（整数）
+CMDTY_NUM_KEYS = ('w_warrant', 'w_basis', 'w_term', 'w_mom', 'w_own',
+                  'tight_min', 'loose_max', 'warrant_full_pct', 'basis_full_pct',
+                  'term_full_pct', 'mom_full_pct', 'own_full_pct')
+CMDTY_INT_KEYS = ('warrant_days', 'mom_days')
+CMDTY_BOOL_KEYS = ('enabled', 'auto_enabled', 'auto_skip_weekend', 'only_changed')
+CMDTY_VARIETY_SLOTS = 24          # 表单里预留的品种行数（含新增行）
 
 
 def _form_section(form, keys, int_keys, base):
@@ -108,6 +131,63 @@ PARAM_HELP = {
     'd_on': '信号 D 开关：比较最近两个季度末的十大流通股东，社保/保险机构减持或退出十大数据 → 黄色。仅覆盖十大，未进十大的机构变动看不到。',
     'bt_years': '历史回测默认年数：回测只复盘“预警当时是否成立”，附事件后 5/10/20 个交易日涨跌作参考，不是收益承诺。',
     'sell_index': '行业指数代码：沪市/中证系列写 1.000300（或 sh.000300），深市/国证写 399xxx；留空默认沪深300。同行按东财行业板块名匹配，只统计监控清单内的公司。',
+    # ---- 选股工具（/pick 因子配置页）----
+    'enabled': '选股总开关：关闭后 /pick 不再扫描，推送提示“无内容可播”；不影响趋势/卖出主功能。',
+    'enrich_max': '精筛上限：初筛存活只按快照顺序精筛前这么多只（每只约 4 个请求，当日有缓存后不重拉）。' \
+                  '它小于初筛存活时，超出部分根本不参与后面四个因子——放宽基础阈值却看不到变化，' \
+                  '往往是这里被截了；调成 ≥ 初筛存活即可全覆盖。',
+    'mcap_min': '基础筛选·总市值下限（亿元）：只看有一定体量的高流动性标的，调大→候选池更小。',
+    'require_non_st': '基础筛选·非ST（强制）：名称含 ST/退 一律剔除，不可关闭。',
+    'soe_on': '基础筛选·国央企背景（可选，默认关）：开启后仅保留国央企；数据拉不到时记“未核验”不强制剔除。',
+    'roe_min': '基础筛选·ROE(TTM) 下限（%）：盈利能力门槛，调高→精选更优质。',
+    'debt_max': '基础筛选·资产负债率上限（%，通用非金融）：调低→财务更保守。',
+    'debt_max_bank': '资产负债率上限（银行专用）：银行因吸储天然高负债，默认放宽至 93%。',
+    'debt_max_ins': '资产负债率上限（保险专用）：保险业负责准备金占比高，默认 90%。',
+    'pe_max': '基础筛选·PE(TTM) 上限：大于它直接淘汰（亏损/异常 PE≤0 也淘汰）。',
+    'bank_npl_max': '银行专项·不良率上限（%，强制项）：无稳定免费源时记“未核验”，不静默剔除。',
+    'bank_prov_min': '银行专项·拨备覆盖率下限（%，强制项）：同上，缺数据不强制剔除。',
+    'pe_pct_max': '估值分位·非金融 PE-TTM 分位上限（%）：当前 PE 在回看窗口内低于它的历史占比需小于此值（越低越便宜）。',
+    'pe_pct_years': '非金融 PE-TTM 分位回看年数：默认 5 年。',
+    'pb_pct_max_bank': '估值分位·银行 PB 分位上限（%）：银行用 PB 而非 PE 做估值锥。',
+    'pb_pct_years_bank': '银行 PB 分位回看年数：默认 10 年，避开单一牛市高点干扰。',
+    'pev_pct_max_ins': '估值分位·保险 PEV 分位上限（%，以 PB 作代理）：PEV 需内含价值数据，本轮用 PB 近似。',
+    'pev_pct_years_ins': '保险 PB(代理PEV) 分位回看年数：默认 5 年。',
+    'pb_pct_max_cycle': '估值分位·周期股 PB 分位上限（%）：周期股盈利波动大，用 PB 更能反映位置。',
+    'pb_pct_years_cycle': '周期股 PB 分位回看年数：默认 10 年（覆盖一个完整周期）。',
+    'cycle_gap_min': '周期附加·(PE分位−PB分位) 下限：防止“PB历低但PE已回升”的伪底部；默认 -10。',
+    'div_years': '股息·连续分红年数：最近 N 个完整财年每年都有分红才通过。',
+    'dy_min': '股息·股息率下限（%，TTM）：现金回报门槛，调高→只留高股息。',
+    'ocf_years': '现金流·OCF/净利润 连续年数：连续 N 个年报满足比值要求。',
+    'ocf_ratio_min': '现金流·经营现金流/净利润 下限：连续 N 年都大于它，证明利润里有真实现金。',
+    'fcf_years': '现金流·FCF 连续为正年数：FCF=经营现金流净额−购建长期资产支付现金；连续 N 年为正。',
+    'auto_enabled': '自动选股开关（默认关）：开启后每周指定日到点自动扫描并推飞书；需保持本网页服务在跑。',
+    'auto_time': '自动选股触发时刻（HH:MM，24 小时制）。',
+    'auto_weekday': '自动选股星期（0=周一…5=周六、6=周日），默认周六。',
+    # ---- 商品监控工具（/cmdty 因子与品种配置）----
+    'cmdty_enabled': '商品监控总开关：关闭后 /cmdty 不再扫描，推送提示“无内容可播”；不影响其它功能。',
+    'cmdty_auto_enabled': '自动运行开关（默认关）：开启后每个交易日到点自动扫描并按需推飞书；需保持本网页服务在跑。',
+    'cmdty_auto_time': '自动触发时刻（HH:MM，24 小时制）：仓单与日K都是日更，建议晚于交易所仓单公告时间（默认 17:30）。',
+    'cmdty_auto_skip_weekend': '周末跳过：周六/周日不自动运行（节假日仍会因数据日未更新而给出旧数据，但不重复推送）。',
+    'cmdty_only_changed': '状态无变化不推送：自动运行时，若没有任何品种的紧缺/平衡/过剩等级切换则不发通知；手动发送不受限。',
+    'w_warrant': '仓单趋势权重（%）：N日仓单变化率(70%) + 当前值在历史分位(30%)，去库→正分（紧缺侧）。',
+    'w_basis': '基差权重（%）：现货价−期货价，现货升水→正分。现货价需在品种配置里手填（无免费接口）。',
+    'w_term': '期限结构权重（%）：主力合约 vs 远月合约价差，backwardation（近月升水）→正分。',
+    'w_mom': '价格动量权重（%）：N日涨跌(80%) + 收盘在均线上下方(20%)，上涨→正分。',
+    'w_own': '特有属性权重（%）：品种产业指标（如生猪能繁母猪存栏/正常保有量），低于目标→正分。未配置则记未核验。',
+    'tight_min': '紧缺阈值：加权总分 ≥ 此值标“紧缺”（正分指向紧缺，未核验因子不补 0、权重归一化）。',
+    'loose_max': '过剩阈值：加权总分 ≤ 此值标“过剩”；两阈值之间为平衡。',
+    'warrant_days': '仓单趋势回看天数：拿最近 N 个交易日的仓单算变化率；仓单史不足 N+1 日时不判趋势。',
+    'warrant_full_pct': '仓单打满幅度（%）：N日变化率绝对值达到它即按 ±100 计（越小越敏感）。',
+    'basis_full_pct': '基差打满（%）：基差率（现货/期货价差占期货价比例）达到它即按 ±100 计。',
+    'term_full_pct': '期限打满（%）：主力/远月价差比例达到它即按 ±100 计。',
+    'mom_days': '动量回看天数：N 日涨跌与 MA(N) 共用这个周期；也是页面均线图的窗口。',
+    'mom_full_pct': '动量打满（%）：N 日涨跌幅达到它即按 ±100 计。',
+    'own_full_pct': '特有属性打满（%）：产业指标偏离正常值（如能繁母猪存栏较目标）达到它即按 ±100 计。',
+    'cmdty_index': '指数/ETF 代码（非期货品种用）：电力等没有场内期货的标的填这里（如 sh561560 电力ETF），价格走腾讯日K；填了它就不再取仓单/合约，只判价格动量。',
+    'cmdty_own_auto': '自动取数：打开则从农业农村部生猪专题季度末表取“能繁母猪存栏”（连正常保有量一起取，现行为 3750 万头），拉不到时回退手填；季度频率，发布滞后约 1 个月。',
+    'cmdty_own_dir': '指标方向：“量”指存栏这类数量指标，低于正常值算紧缺；“价”指电价这类价格指标，高于基准算紧缺（电力用后者）。',
+    'cmdty_price_pages': '电价公告链接（一行一条）：从正文里抽“年度双边/年度集中/月度集中/月内滚动撮合…”的成交/出清均价（元/千瓦时，元/兆瓦时自动除 1000）。安徽电力交易中心官网本机不可达，所以用行业网转载的公告页。',
+    'cmdty_price_points': '电价月度手填（一行一个点）：形如 `2026-09, 0.4012, 月度集中`，日期写年份+月份即可；手填值会覆盖同日同口径的解析值，两个点以上就能成线。',
 }
 
 @app.template_filter('num')
@@ -747,6 +827,273 @@ def sell_backtest_page():
     sn = cfg.get('sell_notify') or {}
     return render_template('sell_backtest.html', bt=bt, form=form,
                            stocks=config.load_stocks(), sn=sn)
+
+
+# ---------------- 选股工具（全 A 股两阶段因子筛选 + 社保/保险新进） ----------------
+
+def _pick_cfg_from_form(form, cfg):
+    """带 pick_present 标记才改 pick 段：数值走 _form_section，bool 按勾选，auto_time 单独取字符串"""
+    pk = _form_section(form, PICK_NUM_KEYS, PICK_INT_KEYS, cfg.get('pick'))
+    pk.update(_form_section(form, PICK_INT_KEYS, PICK_INT_KEYS, pk))
+    for k in PICK_BOOL_KEYS:
+        if k + '_present' in form:
+            pk[k] = form.get(k) == 'on'
+    if form.get('auto_time_present') and form.get('auto_time'):
+        pk['auto_time'] = form['auto_time'].strip()
+    out = dict(cfg)
+    out['pick'] = pk
+    return out
+
+
+@app.route('/pick')
+def pick_page():
+    """选股页：展示上次结果 + 可折叠因子配置 + 手动运行/社保保险扫描。?sort=&order= 排序；?all=1 含未通过；?refresh=1 重拉"""
+    rep = stockpick.load_last()
+    if request.args.get('run') == '1' or not rep.get('rows'):
+        try:
+            rep = stockpick.save_last(stockpick.scan_pick(refresh=request.args.get('refresh') == '1'))
+        except Exception as e:
+            flash('选股扫描失败：%s: %s' % (type(e).__name__, str(e)))
+    all_rows = stockpick.sort_rows(rep.get('rows') or [], request.args.get('sort'),
+                                   request.args.get('order') or 'desc')
+    show_all = request.args.get('all') == '1'
+    # 默认只列全通过的标的；未通过的收进 ?all=1，需要看「依据」时再展开
+    rows = all_rows if show_all else [r for r in all_rows if r.get('passed')]
+    cfg = config.load_config()
+    inst = stockpick.load_inst_last()
+    preview = format_pick_message(rep.get('date'), rep) if rep.get('rows') else []
+    # 保存因子后不重算（重算要逐只打财报），所以把“改了什么还没跑”算出来给页面提示
+    drift = stockpick.factor_drift(rep.get('pk'), cfg.get('pick') or {}) if rep.get('rows') else []
+    return render_template('pick.html', rep=rep, rows=rows, inst=inst,
+                           pk=cfg.get('pick') or {}, logs=stockpick.read_log(5),
+                           drift=drift,
+                           preview=preview, sort=request.args.get('sort'),
+                           show_all=show_all, n_all=len(all_rows),
+                           order=request.args.get('order') or 'desc')
+
+
+@app.route('/pick/factors', methods=['POST'])
+def pick_factors():
+    """保存 pick 因子配置后跳回选股页"""
+    if 'pick_present' in request.form:
+        cfg = config.load_config()
+        cfg = _pick_cfg_from_form(request.form, cfg)
+        config.save_config(cfg)
+        flash('选股因子已保存（只是改了配置，当前列表仍是旧参数跑出来的）——点“手动运行选股”才按新阈值重算')
+    return redirect(url_for('pick_page'))
+
+
+@app.route('/pick/run', methods=['POST'])
+def pick_run():
+    """手动运行全市场因子筛选（refresh=1 强制重拉快照）"""
+    refresh = request.form.get('refresh') == '1'
+    try:
+        rep = stockpick.save_last(stockpick.scan_pick(refresh=refresh))
+        flash('选股完成：候选池 %d · 初筛存活 %d · 全部通过 %d 只' % (
+            rep.get('n_pool', 0), rep.get('n_basic', 0), len(rep.get('passed') or [])))
+    except Exception as e:
+        flash('选股运行失败：%s: %s' % (type(e).__name__, str(e)))
+    return redirect(url_for('pick_page'))
+
+
+@app.route('/pick/institution', methods=['POST'])
+def pick_institution():
+    """社保/保险“新进”扫描（仅手动触发，条件不可改）"""
+    try:
+        rep = stockpick.save_inst_last(stockpick.scan_institution(
+            refresh=request.form.get('refresh') == '1'))
+        flash('社保/保险新进扫描完成：命中 %d 只（共扫描 %d 条，只留成本高于现价＝现价已跌破机构成本）' % (
+            rep.get('n_kept', 0), rep.get('n_total', 0)))
+    except Exception as e:
+        flash('机构扫描失败：%s: %s' % (type(e).__name__, str(e)))
+    return redirect(url_for('pick_page'))
+
+
+@app.route('/pick/send', methods=['POST'])
+def pick_send():
+    """推飞书：dry=1 只预览；kind=inst 推机构清单，否则推因子选股；两者都记发送历史"""
+    dry = request.form.get('dry') == '1'
+    kind = request.form.get('kind') or 'pick'
+    cfg = config.load_config()
+    if kind == 'inst':
+        rep = stockpick.load_inst_last()
+        lines = format_inst_message(rep.get('date'), rep)
+        title = PICK_INST_TITLE
+    else:
+        rep = stockpick.load_last()
+        lines = format_pick_message(rep.get('date'), rep)
+        title = PICK_TITLE
+    result = notify_push(title, lines, cfg, dry_run=dry)
+    text = title + '\n' + '\n'.join(lines)
+    ch = describe_channel(cfg)
+    ok = result.get('code') == 0
+    stockpick.append_log({'ts': stockpick.datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                          'kind': kind, 'dry': dry, 'ok': ok, 'code': result.get('code'),
+                          'msg': str(result.get('msg', ''))[:80],
+                          'channel': result.get('channel', ch), 'text': text})
+    flash(('%s预览已生成并记入发送历史（通道:%s）' % ('机构' if kind == 'inst' else '选股', ch))
+          if dry else ('已发送%s结果到飞书（通道:%s）' % ('机构新进' if kind == 'inst' else '选股', ch)
+                       if ok else '发送失败 code=%s msg=%s（通道:%s）' % (
+                           result.get('code'), result.get('msg'), ch)))
+    return redirect(url_for('pick_page'))
+
+
+def _opt_num(text):
+    """配置里的可选数值：空字串返回 None（记未核验），不默认为 0"""
+    try:
+        v = float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    return v if v == v else None
+
+
+def _opt_lines(text):
+    """多行文本框 → 去空行后的列表（公告链接这类一行一条）"""
+    return [ln.strip() for ln in str(text or '').splitlines() if ln.strip()]
+
+
+def _cmdty_varieties_from_form(form, cur):
+    """重建品种清单：按 v_present_<i> 标记逐行取，代码为空即不算一行（删行=清空代码）
+
+    同一代码的旧配置能保留未入表单的隐藏字段；不填产业指标就不带 own_* 空壳。"""
+    out = []
+    for i in range(CMDTY_VARIETY_SLOTS):
+        tag = '_%d' % i
+        if form.get('v_present' + tag) != '1':
+            continue
+        code = (form.get('v_code' + tag) or '').strip()
+        if not code:
+            continue
+        prev = next((v for v in (cur or [])
+                     if str(v.get('code') or '').strip().upper() == code.upper()), {})
+        item = {'code': code,
+                'name': (form.get('v_name' + tag) or '').strip() or code.upper(),
+                'unit': (form.get('v_unit' + tag) or '').strip() or '吨',
+                'warrant': form.get('v_warrant' + tag) == 'on',
+                'spot_price': _opt_num(form.get('v_spot' + tag)),
+                'spot_date': (form.get('v_spotdate' + tag) or '').strip()}
+        idx = (form.get('v_index' + tag) or '').strip().lower()
+        if idx:
+            item['index'] = idx        # 非期货品种：价格走腾讯指数/ETF日K
+        kind = (form.get('v_ownkind' + tag) or '').strip()
+        if kind:
+            item['own_kind'] = kind
+            item['own_unit'] = (form.get('v_ownunit' + tag) or '').strip()
+            item['own_value'] = _opt_num(form.get('v_ownvalue' + tag))
+            item['own_target'] = _opt_num(form.get('v_owntarget' + tag))
+            item['own_date'] = (form.get('v_owndate' + tag) or '').strip()
+            # 指标是量还是价：存栏“低于目标=紧缺”，电价“高于基准=紧缺”
+            if (form.get('v_owndir' + tag) or '').strip() == 'price':
+                item['own_dir'] = -1
+            elif prev.get('own_dir') is not None:
+                item['own_dir'] = prev.get('own_dir')
+        if form.get('v_ownauto' + tag) == 'on':
+            item['own_auto'] = True
+        elif prev.get('own_auto'):
+            item['own_auto'] = False
+        pages = _opt_lines(form.get('v_pricepages' + tag))
+        points = (form.get('v_pricepoints' + tag) or '').strip()
+        if pages or prev.get('price_pages'):
+            item['price_pages'] = pages
+        if points or prev.get('price_points'):
+            item['price_points'] = points
+        out.append(item)
+    return out
+
+
+def _cmdty_cfg_from_form(form, cfg):
+    """带 cmdty_present 标记才改 cmdty 段；品种清单另由 varieties_present 控制"""
+    cd = _form_section(form, CMDTY_NUM_KEYS, CMDTY_INT_KEYS, cfg.get('cmdty'))
+    for k in CMDTY_BOOL_KEYS:
+        if k + '_present' in form:
+            cd[k] = form.get(k) == 'on'
+    if form.get('auto_time_present') and form.get('cmdty_auto_time'):
+        cd['auto_time'] = form['cmdty_auto_time'].strip()
+    if form.get('varieties_present') == '1':
+        vs = _cmdty_varieties_from_form(form, (cfg.get('cmdty') or {}).get('varieties'))
+        if vs:
+            cd['varieties'] = vs
+    out = dict(cfg)
+    out['cmdty'] = cd
+    return out
+
+
+@app.route('/cmdty')
+def cmdty_page():
+    """商品监控页：展示上次结果 + 可折叠配置 + 手动跑一轮 + dry-run 预览
+
+    首次进入不自动取数（要等接口若干秒），只给空态与“手动运行”按钮。"""
+    rep = cmdty.load_last()
+    if request.args.get('run') == '1':
+        try:
+            rep = cmdty.save_last(cmdty.scan_cmdty(refresh=request.args.get('refresh') == '1'))
+        except Exception as e:
+            flash('商品监控扫描失败：%s: %s' % (type(e).__name__, str(e)))
+    cfg = config.load_config()
+    cd = cfg.get('cmdty') or {}
+    chart = {}
+    for x in (rep.get('items') or []):
+        s = dict(x.get('series') or {})
+        ps = x.get('price_series') or {}
+        if ps.get('dates'):
+            # 电价（月频，元/千瓦时）：非期货品种没有仓单，共用右轴
+            s['idx2'] = ps['dates']
+            s['price2'] = ps['values']
+            s['price2_kind'] = ps.get('kind') or ''
+        chart[x.get('symbol')] = s
+    preview = format_cmdty_message(rep.get('date'), rep) if rep.get('items') else []
+    return render_template('cmdty.html', rep=rep, cd=cd,
+                           varlist=cmdtydata.varieties(), chart=chart,
+                           preview=preview, logs=cmdty.read_log(5),
+                           counts=cmdty.grade_counts(rep.get('items') or []))
+
+
+@app.route('/cmdty/config', methods=['POST'])
+def cmdty_config():
+    """保存商品监控配置（权重/阈值/周期/品种清单）"""
+    if 'cmdty_present' in request.form:
+        cfg = config.load_config()
+        config.save_config(_cmdty_cfg_from_form(request.form, cfg))
+        flash('商品监控配置已保存，下次运行生效')
+    return redirect(url_for('cmdty_page'))
+
+
+@app.route('/cmdty/run', methods=['POST'])
+def cmdty_run():
+    """手动触发一轮监控（refresh=1 强拉接口，否则用当日缓存）；只落盘不推飞书"""
+    refresh = request.form.get('refresh') == '1'
+    try:
+        rep = cmdty.save_last(cmdty.scan_cmdty(refresh=refresh))
+        flash('商品监控完成：%d 个品种 · 紧缺 %d · 平衡 %d · 过剩 %d · 未核验 %d' % (
+            rep.get('n_items', 0), rep.get('n_tight', 0), rep.get('n_bal', 0),
+            rep.get('n_loose', 0), rep.get('n_na', 0)))
+    except Exception as e:
+        flash('商品监控运行失败：%s: %s' % (type(e).__name__, str(e)))
+    return redirect(url_for('cmdty_page'))
+
+
+@app.route('/cmdty/send', methods=['POST'])
+def cmdty_send():
+    """推飞书：dry=1 只预览；真实推送走 autorun.run_cmdty_once(manual) 以共用同一文本与历史"""
+    dry = request.form.get('dry') == '1'
+    if not dry:
+        r = autorun.run_cmdty_once(manual=True)
+        ch = describe_channel(config.load_config())
+        flash(('已推送商品监控结果到飞书（通道:%s）' % ch) if r.get('pushed')
+              else ('发送失败：%s（通道:%s）' % (r.get('summary') or r.get('error') or '未推送', ch)))
+        return redirect(url_for('cmdty_page'))
+    rep = cmdty.load_last()
+    cfg = config.load_config()
+    lines = format_cmdty_message(rep.get('date'), rep)
+    result = notify_push(CMDTY_TITLE, lines, cfg, dry_run=True)
+    ch = describe_channel(cfg)
+    cmdty.append_log({'ts': cmdty.datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                      'kind': 'cmdty', 'dry': True, 'ok': result.get('code') == 0,
+                      'code': result.get('code'), 'msg': str(result.get('msg', ''))[:80],
+                      'channel': result.get('channel', ch),
+                      'text': CMDTY_TITLE + '\n' + '\n'.join(lines)})
+    flash('商品监控 dry-run 预览已生成并记入发送历史（通道:%s）' % ch)
+    return redirect(url_for('cmdty_page'))
 
 
 if __name__ == '__main__':

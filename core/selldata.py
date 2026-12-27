@@ -9,6 +9,7 @@
   RPT_SHAREBONUS_DET      分红方案（每10股派息/总股本）→ 信号 B 第3组
   RPT_PUBLIC_OP_NEWPREDICT 业绩预告（类型/公告日）→ 信号 C 的同行预警
   RPT_F10_EH_FREEHOLDERS  十大流通股东（名称/持股数）→ 信号 D 的社保与保险减持
+  RPT_MAIN_ORGHOLD        主力数据·机构持仓（全市场逐股，含持股变化=新进）→ 选股页社保/保险新进扫描
 缓存写在 data/sell/，同一类别当日内不重复拉取（.stamp 记录拉取日期）；
 行业指数日线复用 core/data.py 的行情接口，代码规则见 resolve_index_secid。
 """
@@ -208,7 +209,8 @@ def fetch_cashflow(code):
     flt = '(SECURITY_CODE="%s")' % mkt_data.pure_code(code)
     rows = _dc_all('RPT_DMSK_FN_CASHFLOW', flt, 'REPORT_DATE', max_pages=3)
     keep = [{'REPORT_DATE': r.get('REPORT_DATE'), 'NOTICE_DATE': r.get('NOTICE_DATE'),
-             'NETCASH_OPERATE': r.get('NETCASH_OPERATE')} for r in rows]
+             'NETCASH_OPERATE': r.get('NETCASH_OPERATE'),
+             'CONSTRUCT_LONG_ASSET': r.get('CONSTRUCT_LONG_ASSET')} for r in rows]
     return _df(keep, 'REPORT_DATE')
 
 
@@ -400,3 +402,74 @@ def get_index_kline(spec, start_date, refresh=False):
     with open(sp, 'w') as f:
         f.write(_today())
     return df
+
+
+# ---------------- 机构持仓（主力数据·社保/保险/基金…）全市场 ----------------
+# 东财数据中心报表 RPT_MAIN_ORGHOLD：按报告期 + 机构类型返回全市场逐股持股与变动
+# 过滤用 TYPE_NUM（ORG_TYPE 字符串过滤会被忽略）：1 基金 / 2 QFII / 3 社保 / 4 券商 / 5 保险 / 6 信托 / 7 其他 / 99 机构汇总
+ORG_HOLD_REPORT = 'RPT_MAIN_ORGHOLD'
+ORG_HOLD_TYPE = {'基金': 1, 'QFII': 2, '社保': 3, '券商': 4, '保险': 5, '信托': 6, '其他': 7}
+
+
+def fetch_org_hold(kind, report_date):
+    """全市场机构持仓：kind（社保/保险/基金…）+ 季度末报告期；翻页取全，只留用到的列"""
+    tnum = ORG_HOLD_TYPE.get(kind, kind)
+    flt = "(REPORT_DATE='%s')(TYPE_NUM=%s)" % (report_date, tnum)
+    rows, page = [], 1
+    while page <= 20:
+        d = _dc_page(ORG_HOLD_REPORT, flt, 'TOTAL_SHARES', page, PAGE_SIZE)
+        res = (d or {}).get('result') or {}
+        chunk = res.get('data') or []
+        rows.extend(chunk)
+        if len(chunk) < PAGE_SIZE:
+            break
+        page += 1
+    keep = [{'SECURITY_CODE': r.get('SECURITY_CODE'), 'SECURITY_NAME_ABBR': r.get('SECURITY_NAME_ABBR'),
+             'REPORT_DATE': r.get('REPORT_DATE'), 'ORG_TYPE_NAME': r.get('ORG_TYPE_NAME'),
+             'HOULD_NUM': r.get('HOULD_NUM'), 'TOTAL_SHARES': r.get('TOTAL_SHARES'),
+             'HOLD_VALUE': r.get('HOLD_VALUE'), 'HOLDCHA': r.get('HOLDCHA'),
+             'HOLDCHA_NUM': r.get('HOLDCHA_NUM'), 'HOLDCHA_RATIO': r.get('HOLDCHA_RATIO'),
+             'FREESHARES_RATIO': r.get('FREESHARES_RATIO')} for r in rows]
+    df = pd.DataFrame(keep)
+    if df.empty:
+        return df
+    df['REPORT_DATE'] = df['REPORT_DATE'].map(_d)
+    for c in ('TOTAL_SHARES', 'HOLD_VALUE', 'FREESHARES_RATIO', 'HOLDCHA_NUM', 'HOLDCHA_RATIO'):
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors='coerce')
+    return df
+
+
+def get_org_hold(kind, report_date, refresh=False):
+    """机构持仓当日缓存读（文件名按 机构类型+报告期 归一）"""
+    key = 'orghold_%s_%s' % (kind, report_date)
+    return _cached_fetch(key, 'orghold', 'REPORT_DATE',
+                         lambda: fetch_org_hold(kind, report_date), refresh)
+
+
+def quarter_ends_back(n=10, ref=None):
+    """倒推最近 n 个自然季度末（含 ref 所在季度往前），升序返回 'YYYY-MM-DD' 列表"""
+    ref = ref or datetime.date.today()
+    q = ((ref.month - 1) // 3) * 3 + 3
+    ends = []
+    y, m = ref.year, q
+    for _ in range(n):
+        day = [31, 30, 30, 31][[3, 6, 9, 12].index(m)]
+        ends.append('%04d-%02d-%02d' % (y, m, day))
+        m -= 3
+        if m <= 0:
+            m += 12
+            y -= 1
+    return sorted(ends)
+
+
+def latest_org_hold_date(kinds=('社保', '保险'), min_rows=30):
+    """返回最近一个已充分披露、且指定机构类型持仓达到一定家数的季度末（从近往前探）"""
+    for d in quarter_ends_back(10)[::-1]:
+        try:
+            df = get_org_hold(kinds[0], d)
+            if df is not None and len(df) >= min_rows:
+                return d
+        except Exception:
+            continue
+    return ''

@@ -1,0 +1,299 @@
+{% extends "base.html" %}
+{% set active = 'pick' %}
+
+{% macro sort_link(key, label) %}
+  {%- set nxt = 'asc' if (sort == key and order == 'desc') else 'desc' -%}
+  <a href="/pick?sort={{ key }}&order={{ nxt }}{% if show_all %}&all=1{% endif %}" style="color:inherit;text-decoration:none">
+    {{ label }}{% if sort == key %} {{ '▲' if order == 'asc' else '▼' }}{% endif %}
+  </a>
+{% endmacro %}
+
+{% macro ck_badge(c) %}
+  {%- if c.status == 'pass' -%}<span class="sb sb-ok">✓ {{ c.name }}</span>
+  {%- elif c.status == 'fail' -%}<span class="sb sb-red">✗ {{ c.name }}</span>
+  {%- else -%}<span class="sb sb-pend">⭕ {{ c.name }}</span>
+  {%- endif -%}
+{% endmacro %}
+
+{% block body %}
+<style>
+.pcard{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+.pcard.warn{background:#fffbef;border-color:#f0d9a0;border-left:4px solid #e0a800}
+.pv{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,Consolas,monospace;
+  font-size:12.5px;line-height:1.6;background:#fbfcfe;border:1px solid var(--line);border-radius:8px;
+  padding:10px 12px;max-height:320px;overflow:auto;margin:6px 0}
+table.pkr{font-size:12.5px}
+table.pkr th a{color:var(--sub);text-decoration:none}
+table.pkr th a:hover{color:var(--blue)}
+.tag.tp-pass{background:#dcfce7;color:#15803d;font-weight:700}
+.tag.tp-fail{background:#f1f5f9;color:var(--sub)}
+.sb{font-size:11.5px;padding:1px 8px;border-radius:99px;white-space:nowrap;margin:1px 2px 1px 0;display:inline-block}
+.sb-red{background:#fee2e2;color:var(--red)}
+.sb-ok{background:#dcfce7;color:var(--green)}
+.sb-pend{background:#f1f5f9;color:var(--sub)}
+</style>
+
+<div class="shead">
+  <div>
+    <div class="shead-t">因子选股工具</div>
+    <div class="shead-s">全 A 股两阶段筛选（快照初筛 → 逐只精筛）· 生成 {{ rep.date or '—' }} ·
+      只给清单与依据，不接管下单 · <a href="/pick?run=1&refresh=1">重跑并强制刷新</a></div>
+  </div>
+  <div class="shead-b">
+    <form method="post" action="/pick/run" style="display:inline">
+      <button class="sbtn pri" type="submit">手动运行选股</button>
+    </form>
+    <form method="post" action="/pick/institution" style="display:inline">
+      <button class="sbtn" type="submit">社保/保险新进扫描</button>
+    </form>
+    <a class="sbtn" href="/settings">通知设置</a>
+  </div>
+</div>
+
+{% if rep.get('disabled') %}
+<div class="pcard"><b>选股工具当前处于关闭状态。</b>
+  <span class="muted">在下方「⚙ 因子配置」里勾选“启用选股工具”并保存后即可恢复扫描与播报。</span></div>
+{% endif %}
+
+{% if drift %}
+<div class="pcard"><b>⚠ 因子已改动 {{ drift|length }} 项，而下面这份列表仍是 {{ rep.date or '—' }} 那次用旧阈值跑出来的。</b>
+  <div class="muted" style="margin:4px 0 6px">待生效：
+    {% for d in drift %}{{ d.label }} <b>{{ d.old }} → {{ d.new }}</b>{% if not loop.last %}　·　{% endif %}{% endfor %}
+  </div>
+  <form method="post" action="/pick/run" style="display:inline">
+    <button class="btn pri" type="submit">按新因子重新运行</button>
+  </form>
+  <span class="muted">保存配置本身不重算（要逐只打财报）；同日重跑不重拉数，要拿新数据用右上角“重跑并强制刷新”。</span></div>
+{% endif %}
+
+{% if rep.get('snap_note') %}
+<div class="pcard warn"><b>数据源降级提示。</b>
+  <span class="muted">{{ rep.get('snap_note') }}；ROE/负债率未参与初筛门槛判定，故「初筛存活」会多于实时口径。</span></div>
+{% endif %}
+
+<div class="skpis">
+  <div class="skpi"><div class="k">候选池（全A股快照{% if rep.get('snap_src') == 'datacenter' %}·日报{% elif rep.get('snap_src') == 'push2' %}·实时{% endif %}）</div><div class="v">{{ rep.get('n_pool', 0) }}</div></div>
+  <div class="skpi"><div class="k">初筛存活</div><div class="v">{{ rep.get('n_basic', 0) }}</div></div>
+  <div class="skpi"><div class="k">进入精筛</div><div class="v">{{ rep.get('n_enriched', 0) }}</div></div>
+  <div class="skpi"><div class="k"><span class="dot red"></span>全部通过</div><div class="v red">{{ rep.get('passed', [])|length }}</div></div>
+</div>
+
+{% if rep.get('n_cut') %}
+<div class="pcard">初筛存活 {{ rep.get('n_basic', 0) }} 只里有 <b>{{ rep.n_cut }} 只没进精筛</b>（精筛上限 {{ rep.get('enrich_max', 0) }}）：
+  超出上限的部分按快照顺序被截断，<b>完全不参与估值分位 / 股息 / 现金流这几项判定</b>。
+  所以“放宽了基础阈值却看不出变化”常常不是因子没生效，而是新进来的标的落在上限之外——
+  把下方「⚙ 因子配置」里的<b>精筛上限</b>调到 ≥ {{ rep.get('n_basic', 0) }} 再重跑即可全覆盖。</div>
+{% endif %}
+
+<details class="scfg" id="config">
+  <summary>⚙ 因子配置（基础 / 估值分位 / 股息 / 现金流 / 触发）</summary>
+  <div class="scfg-body">
+    <form method="post" action="/pick/factors">
+      <input type="hidden" name="pick_present" value="1">
+
+      <div class="pgroup">
+        <h3>总开关</h3>
+        <div class="prow">
+          <label title="{{ ph.get('enabled') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="enabled" value="on" {{ 'checked' if pk.get('enabled') }}>
+            <input type="hidden" name="enabled_present" value="1"> 启用选股工具
+          </label>
+          <span class="muted">关闭后不再扫描与播报，其它功能不受影响</span>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>一 · 基础筛选 <span class="ptag">市值 / 非ST(强制) / 国央企(可选) / ROE / 负债率 / PE</span></h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('mcap_min') }}">总市值下限（亿）</label><input name="mcap_min" value="{{ pk.get('mcap_min') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('require_non_st') }}">非ST（强制剔除）</label><span class="pfix">始终开启</span></div>
+          <div class="prow"><label title="{{ ph.get('soe_on') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="soe_on" value="on" {{ 'checked' if pk.get('soe_on') }}>
+            <input type="hidden" name="soe_on_present" value="1"> 仅国央企</label></div>
+          <div class="prow"><label title="{{ ph.get('roe_min') }}">ROE(TTM) 下限（%）</label><input name="roe_min" value="{{ pk.get('roe_min') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pe_max') }}">PE(TTM) 上限</label><input name="pe_max" value="{{ pk.get('pe_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('debt_max') }}">负债率上限（非金融 %）</label><input name="debt_max" value="{{ pk.get('debt_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('debt_max_bank') }}">负债率上限（银行 %）</label><input name="debt_max_bank" value="{{ pk.get('debt_max_bank') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('debt_max_ins') }}">负债率上限（保险 %）</label><input name="debt_max_ins" value="{{ pk.get('debt_max_ins') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('bank_npl_max') }}">银行不良率上限（%）</label><input name="bank_npl_max" value="{{ pk.get('bank_npl_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('bank_prov_min') }}">银行拨备覆盖率下限（%）</label><input name="bank_prov_min" value="{{ pk.get('bank_prov_min') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>二 · 估值分位 <span class="ptag">非金融 PE-TTM / 银行 PB / 保险 PB(代理PEV) / 周期 PB + PE-PB差</span></h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('pe_pct_max') }}">非金融 PE 分位上限（%）</label><input name="pe_pct_max" value="{{ pk.get('pe_pct_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pe_pct_years') }}">非金融 PE 回看年数</label><input name="pe_pct_years" value="{{ pk.get('pe_pct_years') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pb_pct_max_bank') }}">银行 PB 分位上限（%）</label><input name="pb_pct_max_bank" value="{{ pk.get('pb_pct_max_bank') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pb_pct_years_bank') }}">银行 PB 回看年数</label><input name="pb_pct_years_bank" value="{{ pk.get('pb_pct_years_bank') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pev_pct_max_ins') }}">保险 PEV 分位上限（%）</label><input name="pev_pct_max_ins" value="{{ pk.get('pev_pct_max_ins') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pev_pct_years_ins') }}">保险 PEV 回看年数</label><input name="pev_pct_years_ins" value="{{ pk.get('pev_pct_years_ins') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pb_pct_max_cycle') }}">周期 PB 分位上限（%）</label><input name="pb_pct_max_cycle" value="{{ pk.get('pb_pct_max_cycle') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('pb_pct_years_cycle') }}">周期 PB 回看年数</label><input name="pb_pct_years_cycle" value="{{ pk.get('pb_pct_years_cycle') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('cycle_gap_min') }}">周期 (PE分位−PB分位) 下限</label><input name="cycle_gap_min" value="{{ pk.get('cycle_gap_min') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>三 · 股息</h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('div_years') }}">连续分红年数</label><input name="div_years" value="{{ pk.get('div_years') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('dy_min') }}">股息率下限（%，TTM）</label><input name="dy_min" value="{{ pk.get('dy_min') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>四 · 现金流</h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('ocf_years') }}">OCF/净利 连续年数</label><input name="ocf_years" value="{{ pk.get('ocf_years') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('ocf_ratio_min') }}">OCF/净利润 下限</label><input name="ocf_ratio_min" value="{{ pk.get('ocf_ratio_min') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('fcf_years') }}">FCF 连续为正年数</label><input name="fcf_years" value="{{ pk.get('fcf_years') }}" style="width:90px"></div>
+        </div>
+      </div>
+
+      <div class="pgroup">
+        <h3>触发 / 精筛规模 / 自动推送</h3>
+        <div class="pgrid">
+          <div class="prow"><label title="{{ ph.get('enrich_max') }}">精筛上限（只）</label><input name="enrich_max" value="{{ pk.get('enrich_max') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('auto_enabled') }}" style="display:flex;align-items:center;gap:6px">
+            <input type="checkbox" name="auto_enabled" value="on" {{ 'checked' if pk.get('auto_enabled') }}>
+            <input type="hidden" name="auto_enabled_present" value="1"> 每周自动推送</label></div>
+          <div class="prow"><label title="{{ ph.get('auto_weekday') }}">星期（0=周一…5=周六）</label><input name="auto_weekday" value="{{ pk.get('auto_weekday') }}" style="width:90px"></div>
+          <div class="prow"><label title="{{ ph.get('auto_time') }}">触发时刻 HH:MM</label>
+            <input name="auto_time" value="{{ pk.get('auto_time') }}" style="width:90px">
+            <input type="hidden" name="auto_time_present" value="1"></div>
+        </div>
+      </div>
+
+      <button class="btn pri" type="submit">保存配置</button>
+      <span class="muted">保存后回到本页，下次运行按新阈值生效。缺数据项记“未核验”，不静默剔除。</span>
+    </form>
+
+    <div class="pgroup">
+      <h3>通知</h3>
+      <p class="muted" style="margin:0 0 6px">通知通道：{{ notifier_desc }}
+        {% if autorun_st.get('pick_auto') %} · 每周{{ ('一二三四五六日')[autorun_st.pick_weekday|int] }} {{ autorun_st.pick_time }} 自动推送{% else %} · 自动推送未开启{% endif %}
+      </p>
+      <form method="post" action="/pick/send" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <input type="hidden" name="dry" value="1"><input type="hidden" name="kind" value="pick">
+        <button class="btn">选股结果 dry-run 预览</button>
+        <span class="muted">只记入发送历史，不真实推送</span>
+      </form>
+      <div class="muted">发送前预览：</div>
+      <pre class="pv">{{ preview|join('\n') }}</pre>
+      {% if logs %}
+      <div class="muted" style="margin-top:8px">最近发送记录：</div>
+      <table class="fit">
+        <tr><th>时间</th><th>类型</th><th>方式</th><th>结果</th><th>通道</th><th>说明</th></tr>
+        {% for l in logs %}
+        <tr>
+          <td class="nw">{{ l.ts }}</td>
+          <td>{% if l.kind == 'inst' %}机构新进{% else %}因子选股{% endif %}</td>
+          <td>{% if l.dry %}dry-run{% else %}真实推送{% endif %}</td>
+          <td>{% if l.ok %}<span class="tag ok">成功</span>{% else %}<span class="tag bad">失败 code={{ l.code }}</span>{% endif %}</td>
+          <td class="nw">{{ l.channel }}</td>
+          <td>{{ l.msg }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+    </div>
+  </div>
+</details>
+
+{# ---------------- 因子选股结果表 ---------------- #}
+<div class="pcard">
+  <h2>选股结果（{% if rows|length %}按 {{ sort or '代码' }} {{ '升序' if order == 'asc' else '降序' }}{% else %}共 {{ rows|length }} 只{% endif %}）
+    <span class="muted">✅ 全通过 {{ rep.get('passed', [])|length }} 只 ·
+      {% if show_all %}当前展示精筛全部 {{ n_all }} 只（含未通过），<a href="/pick?sort={{ sort or '' }}&order={{ order }}">只看通过</a>
+      {% else %}只列通过标的，<a href="/pick?all=1{% if sort %}&sort={{ sort }}&order={{ order }}{% endif %}">展开全部 {{ n_all }} 只（含未通过）</a>{% endif %}
+      · 表头可点排序</span></h2>
+  <div class="tblwrap">
+  <table class="pkr fit">
+    <tr>
+      <th class="nw">代码</th><th>名称</th><th>类型</th><th>行业</th>
+      <th class="num">{{ sort_link('mcap', '市值亿') }}</th>
+      <th class="num">{{ sort_link('pe_ttm', 'PE(TTM)') }}</th>
+      <th class="num">{{ sort_link('pb', 'PB') }}</th>
+      <th class="num">{{ sort_link('pe_pct', 'PE分位') }}</th>
+      <th class="num">{{ sort_link('pb_pct', 'PB分位') }}</th>
+      <th class="num">{{ sort_link('roe', 'ROE%') }}</th>
+      <th class="num">{{ sort_link('debt', '负债率%') }}</th>
+      <th class="num">{{ sort_link('dy', '股息率%') }}</th>
+      <th>现金流</th><th>结论</th>
+    </tr>
+    {% for r in rows %}
+    <tr>
+      <td class="nw">{{ r.code }}</td>
+      <td class="nw"><b>{{ r.name }}</b></td>
+      <td class="nw">{{ r.type_cn }}</td>
+      <td>{{ r.industry or '-' }}</td>
+      <td class="num">{{ r.mcap|num('%.0f') }}</td>
+      <td class="num">{{ r.pe_ttm|num('%.2f') }}</td>
+      <td class="num">{{ r.pb|num('%.2f') }}</td>
+      <td class="num">{{ r.pe_pct|num('%.1f') }}</td>
+      <td class="num">{{ r.pb_pct|num('%.1f') }}</td>
+      <td class="num">{{ r.roe|num('%.2f') }}</td>
+      <td class="num">{{ r.debt|num('%.1f') }}</td>
+      <td class="num">{{ r.dy|num('%.2f') }}</td>
+      <td class="nw">
+        OCF {{ '✓' if r.ocf_ok else ('—' if r.ocf_ok is none else '✗') }} /
+        FCF {{ '✓' if r.fcf_ok else ('—' if r.fcf_ok is none else '✗') }}
+      </td>
+      <td>
+        {% if r.passed %}<span class="tag tp-pass">✅ 通过</span>{% else %}<span class="tag tp-fail">未通过</span>{% endif %}
+        <details class="more"><summary>依据</summary>
+          {% for c in r.checks %}{{ ck_badge(c) }}
+            <div class="sub2">{{ c.name }}：{{ c.detail }}</div>{% endfor %}
+        </details>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="15" class="muted">
+      {% if show_all %}尚无结果，点击上方“手动运行选股”生成全 A 股筛选清单。
+      {% elif rep.get('rows') %}本次精筛 {{ n_all }} 只里没有全通过的标的（不是没数据，是都没达标）。
+        <a href="/pick?all=1">展开全部含未通过</a> 可逐项看“依据”。
+      {% else %}尚无结果，点击上方“手动运行选股”生成全 A 股筛选清单。{% endif %}
+    </td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+
+{# ---------------- 社保/保险新进清单 ---------------- #}
+<div class="pcard">
+  <h2>社保 / 保险“新进”扫描
+    <span class="muted">报告期 {{ inst.get('date') or '—' }} · 命中 {{ inst.get('n_kept', 0) }} 只（共扫描 {{ inst.get('n_total', 0) }} 条，只留成本高于现价＝现价已跌破机构成本）· 条件不可改</span></h2>
+  {% if inst.get('rows') %}
+  <div class="tblwrap">
+  <table class="pkr fit">
+    <tr><th class="nw">代码</th><th>名称</th><th>机构</th><th class="num">持股数</th>
+      <th class="num">成本区间</th><th class="num">隐含均价</th><th class="num">现价</th>
+      <th class="num">现价较成本%</th><th>推送</th></tr>
+    {% for x in inst.rows %}
+    <tr>
+      <td class="nw">{{ x.code }}</td>
+      <td class="nw"><b>{{ x.name }}</b></td>
+      <td class="nw">{{ x.kind }}</td>
+      <td class="num">{{ x.shares|num('%.0f') }}</td>
+      <td class="num">{% if x.cost_lo and x.cost_hi %}{{ x.cost_lo|num('%.2f') }} ~ {{ x.cost_hi|num('%.2f') }}{% else %}<span class="muted">仅隐含均价</span>{% endif %}</td>
+      <td class="num">{{ x.implied|num('%.2f') }}</td>
+      <td class="num">{{ x.price|num('%.2f') }}</td>
+      <td class="num neg">{{ x.gap_pct|num('%+.1f') }}</td>
+      <td><span class="sb sb-ok">现价跌破成本</span></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  <form method="post" action="/pick/send" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+    <input type="hidden" name="kind" value="inst">
+    <input type="hidden" name="dry" value="1">
+    <button class="btn" type="submit">机构清单 dry-run 预览</button>
+    <span class="muted">成本为报告期隐含均价（持仓市值/持股数）估算；“成本区间”取该标的报告期季度内的日收盘高低（与隐含均价取并集），日K取不到时只列隐含均价。仅供参考，不构成买卖建议。</span>
+  </form>
+  {% else %}
+  <div class="muted">尚无机构新进结果，点击上方“社保/保险新进扫描”生成清单。</div>
+  {% endif %}
+</div>
+{% endblock %}

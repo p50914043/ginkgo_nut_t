@@ -658,3 +658,51 @@ def test_get_pages_render(iso_cfg, path):
     c = web.app.test_client()
     r = c.get(path)
     assert r.status_code == 200, (path, r.get_data(as_text=True)[:300])
+
+
+def test_pick_page_lists_only_passed_by_default(iso_cfg, monkeypatch):
+    """选股页默认只列全通过的标的；未通过的收进 ?all=1，要看逐项依据时再展开"""
+    from core import stockpick as sp
+    rows = [
+        {'code': '600001', 'name': '全通过股', 'type_cn': '非金融', 'industry': '电力',
+         'mcap': 200.0, 'roe': 15.0, 'passed': True, 'checks': []},
+        {'code': '600002', 'name': '未达标股', 'type_cn': '非金融', 'industry': '电力',
+         'mcap': 300.0, 'roe': 5.0, 'passed': False, 'checks': []},
+    ]
+    monkeypatch.setattr(sp, 'load_last', lambda: {
+        'date': '2026-10-24', 'rows': rows, 'passed': [rows[0]], 'n_pool': 5577,
+        'n_basic': 468, 'n_enriched': 2})
+    monkeypatch.setattr(sp, 'load_inst_last', lambda: {'date': '', 'rows': []})
+    monkeypatch.setattr(sp, 'read_log', lambda n=5: [])
+    c = web.app.test_client()
+    page = c.get('/pick').get_data(as_text=True)
+    assert '全通过股' in page and '未达标股' not in page
+    assert '只列通过标的' in page and '展开全部 2 只' in page
+    full = c.get('/pick?all=1').get_data(as_text=True)
+    assert '未达标股' in full and '当前展示精筛全部 2 只' in full
+    assert 'sort=mcap&order=desc&all=1' in full   # 排序链接须带 all，否则全部视图点表头会退回只看通过
+
+
+def test_pick_page_warns_factors_not_rerun(iso_cfg, monkeypatch):
+    """改了因子只保存不重算 → 页面必须说清“哪几项待生效、列表仍是旧的”，并把精筛截断显式化"""
+    from core import stockpick as sp
+    rep_pk = dict(cfg_mod.DEFAULT_CONFIG['pick'])
+    rep_pk['mcap_min'] = 88.0                      # 旧结果用的是 88 亿，当前配置已改成 100 亿
+    rows = [{'code': '600001', 'name': '样本股', 'type_cn': '非金融', 'industry': '电力',
+             'mcap': 200.0, 'roe': 15.0, 'passed': True, 'checks': []}]
+    monkeypatch.setattr(sp, 'load_last', lambda: {
+        'date': '2026-10-24', 'rows': rows, 'passed': rows, 'n_pool': 5577,
+        'n_basic': 468, 'n_enriched': 300, 'n_cut': 168, 'enrich_max': 300, 'pk': rep_pk})
+    monkeypatch.setattr(sp, 'load_inst_last', lambda: {'date': '', 'rows': []})
+    monkeypatch.setattr(sp, 'read_log', lambda n=5: [])
+    page = web.app.test_client().get('/pick').get_data(as_text=True)
+    assert '因子已改动 1 项' in page and '总市值下限' in page
+    assert '88.0 → 100.0' in page and '按新因子重新运行' in page
+    assert '168 只没进精筛' in page and '精筛上限 300' in page
+    # 旧版结果文件里没存因子 → 不该误报“已改动”
+    monkeypatch.setattr(sp, 'load_last', lambda: {
+        'date': '2026-10-24', 'rows': rows, 'passed': rows,
+        'n_pool': 1, 'n_basic': 1, 'n_enriched': 1})
+    page2 = web.app.test_client().get('/pick').get_data(as_text=True)
+    assert '因子已改动' not in page2 and '没进精筛' not in page2
+

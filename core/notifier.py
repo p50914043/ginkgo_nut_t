@@ -310,3 +310,150 @@ def format_sell_message(date_str, report, title_tag='卖出预警'):
             '%s(%s)' % (e['name'], e['error'][:30]) for e in errors))
     lines.append('--- 数据截至 %s · 分位窗口与阈值见网页 /sell ---' % (date_str or '-'))
     return lines
+
+
+PICK_TITLE = '因子选股工具｜基础/估值分位/股息/现金流 四段全A股筛选（只出清单与依据，不接管下单）'
+PICK_INST_TITLE = '社保/保险新进扫描｜估算持仓成本高于现价的标的（现价已跌破机构成本，只出清单，不接管下单）'
+
+
+def format_pick_message(date_str, report, title_tag='因子选股'):
+    """因子选股推送：先给汇总（候选池/初筛存活/通过数），再逐只列通过项与依据。
+
+    report 是 stockpick.scan_pick 的结果；只给清单与依据，不算收益、不给仓位金额。
+    """
+    report = report or {}
+    if report.get('disabled'):
+        return ['%s %s｜工具已在因子配置中关闭，无内容可播' % (date_str, title_tag)]
+    rows = report.get('rows') or []
+    passed = report.get('passed') or []
+    lines = ['%s %s｜候选池 %d · 初筛存活 %d · 精筛 %d · 全部通过 %d（只给清单，不接管下单）' % (
+        date_str, title_tag, report.get('n_pool', 0), report.get('n_basic', 0),
+        report.get('n_enriched', 0), len(passed))]
+    if not passed:
+        lines.append('本次无标的全通过四段因子（%d 只进入精筛，均未满足全部条件）' % len(rows))
+    for r in passed:
+        lines.append('✅ %s %s｜%s·%s 市值%.0f亿 PE%.1f PB%.2f 股息%s' % (
+            r['name'], r['code'], r.get('type_cn') or '-', r.get('industry') or '-',
+            r.get('mcap') or 0, r.get('pe_ttm') or 0, r.get('pb') or 0,
+            ('%.2f%%' % r['dy']) if r.get('dy') is not None else '-'))
+        for c in (r.get('checks') or []):
+            if c.get('status') == 'pass':
+                lines.append('   · %s：%s' % (c.get('name'), c.get('detail')))
+        na = [c.get('name') for c in (r.get('checks') or []) if c.get('status') == 'na']
+        if na:
+            lines.append('   ⚠️ 未核验：%s' % '、'.join(na))
+    lines.append('--- 数据截至 %s · 阈值与分位窗口见网页 /pick ---' % (date_str or '-'))
+    return lines
+
+
+def format_inst_message(date_str, report, title_tag='社保保险新进'):
+    """社保/保险新进推送：列机构类型/持股数/成本区间/现价/较成本幅度，仅给清单不给仓位金额。"""
+    report = report or {}
+    kept = report.get('rows') or []
+    lines = ['%s %s｜报告期 %s · 新进命中 %d 只（共扫描 %d 条，只留成本高于现价＝现价已跌破机构成本）｜不接管下单' % (
+        date_str, title_tag, report.get('date') or '-', report.get('n_kept', len(kept)),
+        report.get('n_total', 0))]
+    if not kept:
+        lines.append('本次无“持仓成本高于现价”的社保/保险新进标的')
+    for r in kept:
+        lo, hi = r.get('cost_lo'), r.get('cost_hi')
+        cost = ('成本 %s~%s' % (_px(lo), _px(hi))) if (lo and hi) else ('成本(隐含) %s' % _px(r.get('implied')))
+        lines.append('%s %s｜%s 持股%s %s 现价 %s 较成本 %s' % (
+            r['name'], r['code'], r.get('kind') or '-',
+            ('%.0f股' % r['shares']) if r.get('shares') else '-',
+            cost, _px(r.get('price')),
+            _chg(r['gap_pct']) if r.get('gap_pct') is not None else '-'))
+    lines.append('--- 成本为报告期隐含均价（市值/持股数）估算·区间取季度日K高低（日K取不到则只列隐含均价）· 详见网页 /pick ---')
+    return lines
+
+
+CMDTY_TITLE = '商品监控工具｜注册仓单/基差/期限结构/价格动量/产业指标 → 紧缺·平衡·过剩 标注（只标注状态，不预测价格、不接管下单）'
+
+
+def _cmdty_px(v):
+    """商品价格不带小数容易读：大额取整、中额一位，ETF/指数这类低价位留三位"""
+    if not v:
+        return '-'
+    a = abs(v)
+    if a >= 100:
+        return '%.0f' % v
+    if a >= 10:
+        return '%.1f' % v
+    return '%.3f' % v
+
+
+def _pct_g(v):
+    """权重等百分数按最短写法输出（35.0 → 35，缺配 → 0）"""
+    try:
+        return '%g' % float(v)
+    except (TypeError, ValueError):
+        return '0'
+
+
+def format_cmdty_message(date_str, report, title_tag='商品监控'):
+    """商品监控推送：先给汇总（各状态只数），再逐品种给评级徒章与五因子依据。
+
+    report 是 cmdty.scan_cmdty 的结果；只标注紧缺/平衡/过剩，不给目标价、不算仓位。
+    """
+    report = report or {}
+    if report.get('disabled'):
+        return ['%s %s｜工具已在商品监控配置中关闭，无内容可播' % (date_str, title_tag)]
+    items = report.get('items') or []
+    head = ('%s %s｜%d 个品种：紧缺 %d · 平衡 %d · 过剩 %d · 未核验 %d'
+            '（评分 %+.0f 以上紧缺，%+.0f 以下过剩）') % (
+        date_str, title_tag, report.get('n_items', len(items)),
+        report.get('n_tight', 0), report.get('n_bal', 0),
+        report.get('n_loose', 0), report.get('n_na', 0),
+        (report.get('thresholds') or {}).get('tight') or 20,
+        (report.get('thresholds') or {}).get('loose') or -20)
+    lines = [head]
+    w = report.get('weights') or {}
+    lines.append('规则：五因子加权 仓单%s%% · 基差%s%% · 期限%s%% · 动量%s%% · 特有%s%%，'
+                 '各因子按“打满幅度”线性计 −100~+100（正分=紧缺）；'
+                 '缺数据不补 0、记未核验，权重在可核验因子间归一化摊派；'
+                 '特有属性分量/价：存栏低于目标=紧缺，电价高于基准=紧缺'
+                 '（能繁母猪与安徽电价默认自动取数，拉不到回退手填）' % (
+                     _pct_g(w.get('warrant')), _pct_g(w.get('basis')),
+                     _pct_g(w.get('term')), _pct_g(w.get('momentum')),
+                     _pct_g(w.get('own'))))
+    if not items:
+        lines.append('没有可展示的品种：监控清单为空或全部取数失败')
+    order = {'紧缺': 0, '过剩': 1, '平衡': 2, '未核验': 3}
+    ranked = sorted(items, key=lambda x: (order.get(x.get('grade'), 9),
+                                          -(x.get('score') or 0)))
+    for r in ranked:
+        badge = '%s%s' % (r.get('grade') or '未核验',
+                          (' %+.0f' % r['score']) if r.get('score') is not None else '')
+        src = (' · 非期货品种，价格取自 %s' % r['index']) if r.get('index') else ''
+        fs = r.get('factors') or []
+        if sum(1 for f in fs if f.get('status') == 'ok') == 1 and fs:
+            src += '（单因子生效，标注即该因子方向）'
+        if r.get('price_points'):
+            pkind = (r.get('price_series') or {}).get('kind')
+            src += ' · 特有属性取安徽电价（%s%d 个点）' % (
+                ('%s，' % pkind) if pkind else '', len(r['price_points']))
+        elif r.get('own_auto_ok'):
+            src += ' · 特有属性为自动取数'
+        lines.append('【%s】%s %s｜现价 %s 元/%s 当日 %s · 仓单 %s%s' % (
+            badge, r.get('name') or r.get('symbol') or '-', r.get('symbol') or '-',
+            _cmdty_px(r.get('price')), r.get('unit') or '吨',
+            _chg(r.get('day_chg_pct')) or '-',
+            ('%.0f' % r['warrant']) if r.get('warrant') else '无仓单', src))
+        for f in (r.get('factors') or []):
+            if f.get('status') == 'ok':
+                lines.append('   · %s(%s%%) %+.0f：%s' % (
+                    f.get('name'), ('%g' % (f.get('weight_eff') or 0)),
+                    f.get('score') or 0, f.get('detail')))
+            else:
+                lines.append('   ⚠️ %s 未核验：%s' % (f.get('name'), f.get('detail')))
+    errs = report.get('errors') or []
+    if errs:
+        lines.append('取数异常：%s' % '、'.join(
+            '%s(%s)' % (e.get('name') or e.get('symbol'), str(e.get('error'))[:40])
+            for e in errs))
+    lines.append('--- 仓单为交易所注册仓单（可交割显性库存，非全社会库存）；'
+                 '生猪靠能繁母猪存栏判定（农业农村部季度末监测，季度发布、滞后约 1 个月）；'
+                 '电力无场内期货：价格以电力ETF走势代理，特有属性用安徽长协/交易均价（元/千瓦时） ---')
+    lines.append('--- 数据截至 %s · 权重与阈值见网页 /cmdty · 本标注不构成投资建议 ---' % (
+        date_str or '-'))
+    return lines

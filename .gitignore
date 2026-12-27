@@ -1,2 +1,17 @@
+# Python 运行产物
+__pycache__/
 *.pyc
-web.log
+.pytest_cache/
+
+# 本地虚拟环境（本项目走系统 python + PYTHONPATH=./libs，venv 未被任何脚本使用）
+venv/
+
+# 运行日志（app 写 web.log、autorun 写 autorun.log、crontab 入口写 cron.log）
+*.log
+
+# 含飞书 webhook 地址与签名密钥的本地配置，不入库（在网页设置页填写即可，
+# 删掉本地文件也能靠 core/config.py 的默认值启动）
+config.yaml
+
+# 浏览器验证截图等临时产物
+.qoder_*
